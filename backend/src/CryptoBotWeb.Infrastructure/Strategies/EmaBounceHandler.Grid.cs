@@ -790,8 +790,7 @@ public partial class EmaBounceHandler
         state.GridRealizedPnl += net;
         state.CycleGridPnl += net;
         // Grid PnL counts toward the drawdown-scaled martingale; the base outcome alone sets win/loss.
-        if (config.UseMartingale)
-            state.RunningPnlDollar += gross;
+        AddSeriesPnl(config, state, net);
 
         RecordTrade(strategy, config.Symbol, isLong ? "Sell" : "Buy", lot.Quantity, exitPrice, orderId, reason,
             pnlDollar: net, commission: commission);
@@ -855,12 +854,11 @@ public partial class EmaBounceHandler
         var pnlPercent = isLong
             ? (closePrice - position.EntryPrice) / position.EntryPrice * 100m
             : (position.EntryPrice - closePrice) / position.EntryPrice * 100m;
-        UpdateMartingaleState(config, state, pnlPercent, position.OrderSize);
-
         var gross = position.Quantity * (isLong ? closePrice - position.EntryPrice : position.EntryPrice - closePrice);
         var commission = (position.EntryFee ?? position.OrderSize * exchange.TakerFeeRate)
                          + (exitFee ?? closePrice * position.Quantity * exchange.TakerFeeRate);
         var netPnl = gross - commission;
+        UpdateMartingaleState(config, state, pnlPercent, netPnl);
 
         RecordTrade(strategy, config.Symbol, isLong ? "Sell" : "Buy", position.Quantity, closePrice, orderId, reason,
             pnlDollar: netPnl, commission: commission);
@@ -898,6 +896,7 @@ public partial class EmaBounceHandler
             ClearGridCycle(state);
             state.ConsecutiveLosses = dbState.ConsecutiveLosses;
             state.RunningPnlDollar = dbState.RunningPnlDollar;
+            state.DrawdownLevel = dbState.DrawdownLevel;
             state.GridRealizedPnl = dbState.GridRealizedPnl;
             state.GridLotsClosed = dbState.GridLotsClosed;
             Log(strategy, "Info", "Позиция закрыта извне — state синхронизирован из БД");

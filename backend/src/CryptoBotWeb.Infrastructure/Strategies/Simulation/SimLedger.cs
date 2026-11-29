@@ -86,7 +86,8 @@ internal sealed class SimLedger
     /// is the PnL before fees for the whole closed quantity; <paramref name="pnlPercent"/> is the
     /// gross percentage move on the average entry.
     /// </summary>
-    public void RecordClose(DateTime time, string side, string action, decimal price, decimal qty,
+    /// <returns>Net PnL of this close after the entry and exit fees.</returns>
+    public decimal RecordClose(DateTime time, string side, string action, decimal price, decimal qty,
         bool taker, decimal grossRealizedUsd, decimal pnlPercent, string reason, decimal? ownEntryFee = null)
     {
         var notional = qty * price;
@@ -124,6 +125,7 @@ internal sealed class SimLedger
             PnlPercent = Math.Round(pnlPercent, 6),
             Reason = reason
         });
+        return netUsd;
     }
 
     /// <summary>Update peak simultaneous open notional (cost basis of the live position).</summary>

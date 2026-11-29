@@ -326,8 +326,8 @@ public class MaratGSimulator : IStrategySimulator
         var pnlPercent = (closePrice - p.EntryPrice) / p.EntryPrice * 100m;
         var gross = p.Quantity * (closePrice - p.EntryPrice);
 
-        ledger.RecordClose(time, "Long", reason, closePrice, p.Quantity, taker: true, gross, pnlPercent, reason);
-        UpdateMartingaleState(config, state, pnlPercent, p.OrderSize);
+        var net = ledger.RecordClose(time, "Long", reason, closePrice, p.Quantity, taker: true, gross, pnlPercent, reason);
+        UpdateMartingaleState(config, state, pnlPercent, net);
 
         if (state.Grid) CloseAllLots(config, state, time, closePrice, reason, ledger);
         state.Position = null;
@@ -342,8 +342,8 @@ public class MaratGSimulator : IStrategySimulator
         var pnlPercent = (p.EntryPrice - closePrice) / p.EntryPrice * 100m;
         var gross = p.Quantity * (p.EntryPrice - closePrice);
 
-        ledger.RecordClose(time, "Short", reason, closePrice, p.Quantity, taker: true, gross, pnlPercent, reason);
-        UpdateMartingaleState(config, state, pnlPercent, p.OrderSize);
+        var net = ledger.RecordClose(time, "Short", reason, closePrice, p.Quantity, taker: true, gross, pnlPercent, reason);
+        UpdateMartingaleState(config, state, pnlPercent, net);
 
         if (state.Grid) CloseAllLots(config, state, time, closePrice, reason, ledger);
         state.Position = null;
@@ -361,18 +361,9 @@ public class MaratGSimulator : IStrategySimulator
 
         if (config.UseDrawdownScale && config.DrawdownBalance > 0)
         {
-            var drawdownThreshold = config.DrawdownBalance * config.DrawdownPercent / 100m;
-            var targetThreshold = config.DrawdownBalance * config.DrawdownTarget / 100m;
-
-            if (state.RunningPnlDollar <= -drawdownThreshold)
-            {
-                var levels = (int)Math.Floor(-state.RunningPnlDollar / drawdownThreshold);
-                baseSize *= (decimal)Math.Pow((double)config.MartingaleCoeff, levels);
-            }
-            else if (state.RunningPnlDollar >= targetThreshold)
-            {
-                state.RunningPnlDollar = 0;
-            }
+            var level = MartingaleDrawdownScale.EffectiveLevel(config, state.RunningPnlDollar, state.DrawdownLevel);
+            if (level > 0)
+                baseSize *= (decimal)Math.Pow((double)config.MartingaleCoeff, level);
         }
         else if (state.ConsecutiveLosses > 0)
         {
@@ -391,15 +382,24 @@ public class MaratGSimulator : IStrategySimulator
         return Math.Round(baseSize, 2);
     }
 
-    private static void UpdateMartingaleState(EmaBounceConfig config, MgState state, decimal pnlPercent, decimal orderSize)
+    private static void UpdateMartingaleState(EmaBounceConfig config, MgState state, decimal pnlPercent, decimal netPnl)
     {
         if (!config.UseMartingale) return;
 
-        var pnlDollar = orderSize * pnlPercent / 100m;
-        state.RunningPnlDollar += pnlDollar;
+        AddSeriesPnl(config, state, netPnl);
 
         if (pnlPercent > 0) state.ConsecutiveLosses = 0;
         else state.ConsecutiveLosses++;
+    }
+
+    private static void AddSeriesPnl(EmaBounceConfig config, MgState state, decimal netPnl)
+    {
+        if (!config.UseMartingale) return;
+        var pnl = state.RunningPnlDollar;
+        var level = state.DrawdownLevel;
+        MartingaleDrawdownScale.ApplyClose(config, ref pnl, ref level, netPnl);
+        state.RunningPnlDollar = pnl;
+        state.DrawdownLevel = level;
     }
 
     // ───────── Equity / summary ─────────
@@ -555,10 +555,10 @@ public class MaratGSimulator : IStrategySimulator
         var pnlPercent = isLong
             ? (price - lot.EntryPrice) / lot.EntryPrice * 100m
             : (lot.EntryPrice - price) / lot.EntryPrice * 100m;
-        ledger.RecordClose(time, isLong ? "Long" : "Short", reason, price, lot.Quantity, taker, gross,
+        var net = ledger.RecordClose(time, isLong ? "Long" : "Short", reason, price, lot.Quantity, taker, gross,
             pnlPercent, $"{reason} L{lot.Level}", ownEntryFee: lot.EntryFee);
         // Grid PnL feeds the drawdown-scaled martingale; the base outcome alone decides win/loss.
-        if (config.UseMartingale) state.RunningPnlDollar += gross;
+        AddSeriesPnl(config, state, net);
         state.Lots.Remove(lot);
     }
 
@@ -622,6 +622,7 @@ public class MaratGSimulator : IStrategySimulator
         public decimal CurrentOrderSize { get; set; }
         public int ConsecutiveLosses { get; set; }
         public decimal RunningPnlDollar { get; set; }
+        public int DrawdownLevel { get; set; }
 
         // Grid (MaratGGrid)
         public bool Grid { get; set; }
