@@ -26,6 +26,7 @@ export interface MgForm {
   drawdownBalance: string;
   drawdownPercent: string;
   drawdownTarget: string;
+  drawdownMaxSteps: string;
   // MaratGGrid only: gridLotSize is workspace-level, the other two are per-bot.
   gridLotSize: string; // USDT
   gridStepPercent: string;
@@ -138,6 +139,7 @@ export const defaultMgForm: MgForm = {
   drawdownBalance: '1000',
   drawdownPercent: '10',
   drawdownTarget: '5',
+  drawdownMaxSteps: '3',
   gridLotSize: '50',
   gridStepPercent: '1',
   gridMaxLots: '0',

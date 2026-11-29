@@ -39,6 +39,7 @@ const MARATG_BASE: ParamDef[] = [
   { key: 'drawdownBalance', label: 'Баланс для масштаба по просадке, USDT' },
   { key: 'drawdownPercent', label: 'Просадка для масштаба, %', ...pct(5, 30, 5) },
   { key: 'drawdownTarget', label: 'Цель масштаба по просадке, %', ...pct(1, 10, 1) },
+  { key: 'drawdownMaxSteps', label: 'Макс. увеличений ставки по просадке', ...pct(1, 5, 1), hint: '3 = база, ×коэф, ×коэф², ×коэф³ и не выше; 0 = без ограничения' },
 ];
 
 const PRESETS: Record<StrategyType, ParamDef[]> = {

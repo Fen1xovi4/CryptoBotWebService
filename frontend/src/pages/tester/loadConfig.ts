@@ -169,6 +169,7 @@ export function configToForms(strategyType: StrategyType, configJson: string, fo
         drawdownBalance: str(c.drawdownBalance, forms.mg.drawdownBalance),
         drawdownPercent: str(c.drawdownPercent, forms.mg.drawdownPercent),
         drawdownTarget: str(c.drawdownTarget, forms.mg.drawdownTarget),
+        drawdownMaxSteps: str(c.drawdownMaxSteps, forms.mg.drawdownMaxSteps),
         gridLotSize: str(c.gridLotSize, forms.mg.gridLotSize),
         gridStepPercent: str(c.gridStepPercent, forms.mg.gridStepPercent),
         gridMaxLots: str(c.gridMaxLots, forms.mg.gridMaxLots),

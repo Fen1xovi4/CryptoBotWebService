@@ -897,7 +897,8 @@ export default function StrategyConfigForm({ strategyType, symbol, accountId, fo
               <span className="text-sm text-text-primary">Масштабировать по просадке</span>
             </label>
             {mg.useDrawdownScale && (
-              <div className="mt-2 grid grid-cols-3 gap-3">
+              <>
+              <div className="mt-2 grid grid-cols-4 gap-3">
                 <div>
                   <label className={labelCls}>Баланс $</label>
                   <input type="number" step="1" min="0" value={mg.drawdownBalance} onChange={(e) => patch('mg', { drawdownBalance: e.target.value })} className={inputCls} />
@@ -910,7 +911,13 @@ export default function StrategyConfigForm({ strategyType, symbol, accountId, fo
                   <label className={labelCls}>Цель %</label>
                   <input type="number" step="0.1" min="0" value={mg.drawdownTarget} onChange={(e) => patch('mg', { drawdownTarget: e.target.value })} className={inputCls} />
                 </div>
+                <div title="Сколько раз ставка может увеличиться в одной просадке. 3 = база, ×коэф, ×коэф², ×коэф³ и не выше. 0 = без ограничения">
+                  <label className={labelCls}>Макс. увеличений</label>
+                  <input type="number" step="1" min="0" value={mg.drawdownMaxSteps} onChange={(e) => patch('mg', { drawdownMaxSteps: e.target.value })} className={inputCls} />
+                </div>
               </div>
+              <p className="mt-1 text-[11px] text-text-secondary">Когда убыток серии достигает баланса, прогон прекращает торговать (живой бот останавливается).</p>
+              </>
             )}
           </div>
         )}
