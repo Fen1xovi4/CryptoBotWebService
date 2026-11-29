@@ -457,7 +457,8 @@ public class StrategiesController : ControllerBase
             var freshState = new EmaBounceState
             {
                 ConsecutiveLosses = prevState.ConsecutiveLosses,
-                RunningPnlDollar = prevState.RunningPnlDollar
+                RunningPnlDollar = prevState.RunningPnlDollar,
+                DrawdownLevel = prevState.DrawdownLevel
             };
             strategy.StateJson = JsonSerializer.Serialize(freshState, jsonOpts);
         }
@@ -1299,15 +1300,9 @@ public class StrategiesController : ControllerBase
             var commission = position.OrderSize * 2m * 0.0005m;
             var netPnl = pnlDollar - commission;
 
-            // Update martingale state
-            if (emaConfig?.UseMartingale == true)
-            {
-                state.RunningPnlDollar += pnlDollar;
-                if (pnlPercent > 0)
-                    state.ConsecutiveLosses = 0;
-                else
-                    state.ConsecutiveLosses++;
-            }
+            // Update martingale state (drawdown scale works on net PnL)
+            if (emaConfig != null)
+                EmaBounceHandler.UpdateMartingaleState(emaConfig, state, pnlPercent, netPnl);
 
             // Record trade
             _db.Trades.Add(new Trade
@@ -1353,15 +1348,9 @@ public class StrategiesController : ControllerBase
             var commission = position.OrderSize * 2m * 0.0005m;
             var netPnl = pnlDollar - commission;
 
-            // Update martingale state
-            if (emaConfig?.UseMartingale == true)
-            {
-                state.RunningPnlDollar += pnlDollar;
-                if (pnlPercent > 0)
-                    state.ConsecutiveLosses = 0;
-                else
-                    state.ConsecutiveLosses++;
-            }
+            // Update martingale state (drawdown scale works on net PnL)
+            if (emaConfig != null)
+                EmaBounceHandler.UpdateMartingaleState(emaConfig, state, pnlPercent, netPnl);
 
             // Record trade
             _db.Trades.Add(new Trade
@@ -1410,8 +1399,8 @@ public class StrategiesController : ControllerBase
 
                 state.GridRealizedPnl += net;
                 state.CycleGridPnl += net;
-                if (emaConfig?.UseMartingale == true)
-                    state.RunningPnlDollar += gross;
+                if (emaConfig != null)
+                    EmaBounceHandler.AddSeriesPnl(emaConfig, state, net);
 
                 _db.Trades.Add(new Trade
                 {
@@ -1482,8 +1471,7 @@ public class StrategiesController : ControllerBase
             state.GridRealizedPnl += net;
             state.CycleGridPnl += net;
             state.GridLotsClosed++;
-            if (config.UseMartingale)
-                state.RunningPnlDollar += gross;
+            EmaBounceHandler.AddSeriesPnl(config, state, net);
 
             _db.Trades.Add(new Trade
             {

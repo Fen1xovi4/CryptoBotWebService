@@ -13,6 +13,9 @@ public class EmaBounceState
     // Martingale state
     public int ConsecutiveLosses { get; set; }
     public decimal RunningPnlDollar { get; set; }
+    // Drawdown-scale stake level reached in the current series (stake = base × coeff^level); only
+    // rises while under water, resets to 0 together with RunningPnlDollar at the target.
+    public int DrawdownLevel { get; set; }
 
     // Last fetched market price (for frontend progress display)
     public decimal? LastPrice { get; set; }

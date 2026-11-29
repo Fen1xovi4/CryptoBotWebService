@@ -291,22 +291,12 @@ public partial class EmaBounceHandler : IStrategyHandler
 
         if (config.UseDrawdownScale && config.DrawdownBalance > 0)
         {
-            var drawdownThreshold = config.DrawdownBalance * config.DrawdownPercent / 100m;
-            var targetThreshold = config.DrawdownBalance * config.DrawdownTarget / 100m;
-
-            if (state.RunningPnlDollar <= -drawdownThreshold)
-            {
-                var levels = (int)Math.Floor(-state.RunningPnlDollar / drawdownThreshold);
-                baseSize *= (decimal)Math.Pow((double)config.MartingaleCoeff, levels);
-                return (Math.Round(baseSize, 2),
-                    $"drawdown: pnl=${Math.Round(state.RunningPnlDollar, 2)}, threshold=${Math.Round(drawdownThreshold, 2)}, levels={levels}, coeff={config.MartingaleCoeff}");
-            }
-
-            if (state.RunningPnlDollar >= targetThreshold)
-                state.RunningPnlDollar = 0;
-
+            var level = MartingaleDrawdownScale.EffectiveLevel(config, state.RunningPnlDollar, state.DrawdownLevel);
+            if (level > 0)
+                baseSize *= (decimal)Math.Pow((double)config.MartingaleCoeff, level);
             return (Math.Round(baseSize, 2),
-                $"drawdown: pnl=${Math.Round(state.RunningPnlDollar, 2)}, threshold=${Math.Round(drawdownThreshold, 2)} — не достигнут, losses={state.ConsecutiveLosses}");
+                $"drawdown: pnl=${Math.Round(state.RunningPnlDollar, 2)}, шаг=${Math.Round(MartingaleDrawdownScale.Step(config), 2)}, " +
+                $"сброс при +${Math.Round(MartingaleDrawdownScale.Target(config), 2)}, уровень={level}, coeff={config.MartingaleCoeff}");
         }
 
         if (state.ConsecutiveLosses > 0)
@@ -328,17 +318,32 @@ public partial class EmaBounceHandler : IStrategyHandler
         return (Math.Round(baseSize, 2), $"base: losses=0");
     }
 
-    private static void UpdateMartingaleState(EmaBounceConfig config, EmaBounceState state, decimal pnlPercent, decimal orderSize)
+    /// <summary>
+    /// Books a closed base trade into the martingale state. <paramref name="netPnlDollar"/> is after
+    /// fees (the drawdown scale works on what the account actually lost/gained); win/loss for the
+    /// classic/stepped counter is still the price move (<paramref name="pnlPercent"/>).
+    /// </summary>
+    public static void UpdateMartingaleState(EmaBounceConfig config, EmaBounceState state, decimal pnlPercent, decimal netPnlDollar)
     {
         if (!config.UseMartingale) return;
 
-        var pnlDollar = orderSize * pnlPercent / 100m;
-        state.RunningPnlDollar += pnlDollar;
+        AddSeriesPnl(config, state, netPnlDollar);
 
         if (pnlPercent > 0)
             state.ConsecutiveLosses = 0;
         else
             state.ConsecutiveLosses++;
+    }
+
+    /// <summary>Adds net PnL (base or grid lot) to the series and moves the drawdown-scale level.</summary>
+    public static void AddSeriesPnl(EmaBounceConfig config, EmaBounceState state, decimal netPnlDollar)
+    {
+        if (!config.UseMartingale) return;
+        var pnl = state.RunningPnlDollar;
+        var level = state.DrawdownLevel;
+        MartingaleDrawdownScale.ApplyClose(config, ref pnl, ref level, netPnlDollar);
+        state.RunningPnlDollar = pnl;
+        state.DrawdownLevel = level;
     }
 
     private async Task OpenLong(Strategy strategy, EmaBounceConfig config, EmaBounceState state,
@@ -529,6 +534,7 @@ public partial class EmaBounceHandler : IStrategyHandler
                     state.WaitNextCandleAfterLongClose = true;
                     state.ConsecutiveLosses = dbState!.ConsecutiveLosses;
                     state.RunningPnlDollar = dbState.RunningPnlDollar;
+                    state.DrawdownLevel = dbState.DrawdownLevel;
                     Log(strategy, "Info", "LONG позиция закрыта извне — state синхронизирован из БД");
                 }
                 else
@@ -537,7 +543,7 @@ public partial class EmaBounceHandler : IStrategyHandler
                     var estPnlPercent = (closePrice - position.EntryPrice) / position.EntryPrice * 100m;
                     var estPnlDollar = position.OrderSize * estPnlPercent / 100m;
                     var estCommission = position.OrderSize * exchange.TakerFeeRate * 2m;
-                    UpdateMartingaleState(config, state, estPnlPercent, position.OrderSize);
+                    UpdateMartingaleState(config, state, estPnlPercent, estPnlDollar - estCommission);
                     RecordTrade(strategy, config.Symbol, "Sell", position.Quantity, closePrice, null, "Ext:" + reason,
                         pnlDollar: estPnlDollar - estCommission, commission: estCommission);
                     state.OpenLong = null;
@@ -551,11 +557,10 @@ public partial class EmaBounceHandler : IStrategyHandler
         }
 
         var pnlPercent = (closePrice - position.EntryPrice) / position.EntryPrice * 100m;
-        UpdateMartingaleState(config, state, pnlPercent, position.OrderSize);
-
         var pnlDollar = position.OrderSize * pnlPercent / 100m;
         var commission = position.OrderSize * exchange.TakerFeeRate * 2m;
         var netPnl = pnlDollar - commission;
+        UpdateMartingaleState(config, state, pnlPercent, netPnl);
 
         RecordTrade(strategy, config.Symbol, "Sell", position.Quantity, closePrice, result.OrderId, reason,
             pnlDollar: netPnl, commission: commission);
@@ -609,6 +614,7 @@ public partial class EmaBounceHandler : IStrategyHandler
                     state.WaitNextCandleAfterShortClose = true;
                     state.ConsecutiveLosses = dbState!.ConsecutiveLosses;
                     state.RunningPnlDollar = dbState.RunningPnlDollar;
+                    state.DrawdownLevel = dbState.DrawdownLevel;
                     Log(strategy, "Info", "SHORT позиция закрыта извне — state синхронизирован из БД");
                 }
                 else
@@ -617,7 +623,7 @@ public partial class EmaBounceHandler : IStrategyHandler
                     var estPnlPercent = (position.EntryPrice - closePrice) / position.EntryPrice * 100m;
                     var estPnlDollar = position.OrderSize * estPnlPercent / 100m;
                     var estCommission = position.OrderSize * exchange.TakerFeeRate * 2m;
-                    UpdateMartingaleState(config, state, estPnlPercent, position.OrderSize);
+                    UpdateMartingaleState(config, state, estPnlPercent, estPnlDollar - estCommission);
                     RecordTrade(strategy, config.Symbol, "Buy", position.Quantity, closePrice, null, "Ext:" + reason,
                         pnlDollar: estPnlDollar - estCommission, commission: estCommission);
                     state.OpenShort = null;
@@ -631,11 +637,10 @@ public partial class EmaBounceHandler : IStrategyHandler
         }
 
         var pnlPercent = (position.EntryPrice - closePrice) / position.EntryPrice * 100m;
-        UpdateMartingaleState(config, state, pnlPercent, position.OrderSize);
-
         var pnlDollar = position.OrderSize * pnlPercent / 100m;
         var commission = position.OrderSize * exchange.TakerFeeRate * 2m;
         var netPnl = pnlDollar - commission;
+        UpdateMartingaleState(config, state, pnlPercent, netPnl);
 
         RecordTrade(strategy, config.Symbol, "Buy", position.Quantity, closePrice, result.OrderId, reason,
             pnlDollar: netPnl, commission: commission);
