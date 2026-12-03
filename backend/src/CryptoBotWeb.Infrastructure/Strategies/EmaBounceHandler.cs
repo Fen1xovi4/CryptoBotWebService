@@ -31,16 +31,18 @@ public partial class EmaBounceHandler : IStrategyHandler
     private readonly ITelegramSignalService _telegramSignalService;
     private readonly IQuoteStreamService _quotes;
     private readonly IOrderStreamService _orderStream;
+    private readonly ICandleStreamService _candles;
 
     public EmaBounceHandler(AppDbContext db, ILogger<EmaBounceHandler> logger,
         ITelegramSignalService telegramSignalService, IQuoteStreamService quotes,
-        IOrderStreamService orderStream)
+        IOrderStreamService orderStream, ICandleStreamService candles)
     {
         _db = db;
         _logger = logger;
         _telegramSignalService = telegramSignalService;
         _quotes = quotes;
         _orderStream = orderStream;
+        _candles = candles;
     }
 
     public async Task ProcessAsync(Strategy strategy, IFuturesExchangeService exchange, CancellationToken ct)
@@ -109,7 +111,7 @@ public partial class EmaBounceHandler : IStrategyHandler
         var needsCandles = isFirstRun
             ? Math.Max(config.IndicatorLength + config.CandleCount + 10, minCandles)
             : Math.Max(config.IndicatorLength + 10, minCandles);
-        var candles = await exchange.GetKlinesAsync(config.Symbol, config.Timeframe, needsCandles);
+        var candles = await _candles.GetKlinesAsync(strategy.Account, exchange, config.Symbol, config.Timeframe, needsCandles, ct);
         if (candles.Count < config.IndicatorLength)
         {
             _logger.LogWarning("Not enough candles ({Count}/{Need}) for strategy {Id}",

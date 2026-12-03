@@ -95,6 +95,15 @@ public class BybitFuturesExchangeService : IFuturesExchangeService
         var result = await _client.V5Api.ExchangeData.GetKlinesAsync(
             Category.Linear, bybitSymbol, interval, limit: limit);
 
+        // Rate-limit rejections come in bursts at candle closes; a short jittered retry usually
+        // lands after the burst instead of failing the whole tick.
+        for (var attempt = 1; !result.Success && attempt <= 2 && IsTransient(result.Error?.Message); attempt++)
+        {
+            await Task.Delay(Random.Shared.Next(300, 900) * attempt);
+            result = await _client.V5Api.ExchangeData.GetKlinesAsync(
+                Category.Linear, bybitSymbol, interval, limit: limit);
+        }
+
         if (!result.Success)
             throw new Exception($"Bybit GetKlines failed: {result.Error?.Message ?? "unknown error"}");
         if (result.Data?.List == null)

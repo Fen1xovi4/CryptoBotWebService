@@ -15,8 +15,8 @@ public class MaratGGridHandler : EmaBounceHandler
 
     public MaratGGridHandler(AppDbContext db, ILogger<EmaBounceHandler> logger,
         ITelegramSignalService telegramSignalService, IQuoteStreamService quotes,
-        IOrderStreamService orderStream)
-        : base(db, logger, telegramSignalService, quotes, orderStream)
+        IOrderStreamService orderStream, ICandleStreamService candles)
+        : base(db, logger, telegramSignalService, quotes, orderStream, candles)
     {
     }
 }

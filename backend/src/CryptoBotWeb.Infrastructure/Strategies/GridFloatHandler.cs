@@ -81,6 +81,7 @@ public class GridFloatHandler : IStrategyHandler
     private readonly ITelegramSignalService _telegramSignalService;
     private readonly IOrderStreamService _orderStream;
     private readonly IQuoteStreamService _quotes;
+    private readonly ICandleStreamService _candles;
 
     // Set at the top of every ProcessAsync (the handler is scoped per strategy tick): the real
     // config with the full stake-ladder tier list, and the stage the grid view was built for.
@@ -89,13 +90,14 @@ public class GridFloatHandler : IStrategyHandler
 
     public GridFloatHandler(AppDbContext db, ILogger<GridFloatHandler> logger,
         ITelegramSignalService telegramSignalService, IOrderStreamService orderStream,
-        IQuoteStreamService quotes)
+        IQuoteStreamService quotes, ICandleStreamService candles)
     {
         _db = db;
         _logger = logger;
         _telegramSignalService = telegramSignalService;
         _orderStream = orderStream;
         _quotes = quotes;
+        _candles = candles;
     }
 
     public async Task ProcessAsync(Strategy strategy, IFuturesExchangeService exchange, CancellationToken ct)
@@ -266,7 +268,7 @@ public class GridFloatHandler : IStrategyHandler
         }
 
         // 6. Fetch candles. Need at least 2 closed bars to drive the "wait next bar" cooldown.
-        var candles = await exchange.GetKlinesAsync(config.Symbol, config.Timeframe, 5);
+        var candles = await _candles.GetKlinesAsync(strategy.Account, exchange, config.Symbol, config.Timeframe, 5, ct);
         if (candles.Count < 1) return;
 
         var lastClosed = GetLastClosedCandle(candles);
