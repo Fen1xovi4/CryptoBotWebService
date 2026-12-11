@@ -33,6 +33,26 @@ public class OptimizationParameterSpec
     public List<decimal>? Values { get; set; }
 }
 
+/// <summary>
+/// Re-check of a finished optimization on another window (POST /api/tester/optimize/{jobId}/recheck):
+/// the combinations of the source job that pass <see cref="MinTrades"/> / <see cref="Filters"/>
+/// (same semantics as the result-page filters) are replayed with the source's base config, symbol,
+/// account and fees on the new window — no sweep, no out-of-sample split. Each result carries the
+/// source run's summary as <see cref="OptimizationComboResult.ReferenceSummary"/>.
+/// </summary>
+public class OptimizationRecheckRequest
+{
+    public DateTime? FromUtc { get; set; }
+    public DateTime? ToUtc { get; set; }
+    public int Days { get; set; } = 30;
+
+    /// <summary>Null → the source job's path timeframe.</summary>
+    public string? PathTimeframe { get; set; }
+
+    public int MinTrades { get; set; }
+    public string? Filters { get; set; }
+}
+
 public class OptimizationStartResponse
 {
     public Guid JobId { get; set; }
@@ -52,6 +72,9 @@ public class OptimizationComboResult
 
     /// <summary>Out-of-sample result; null when the split is off.</summary>
     public SimulationRunSummary? OosSummary { get; set; }
+
+    /// <summary>Re-check jobs only: this combination's result in the source job (its in-sample run).</summary>
+    public SimulationRunSummary? ReferenceSummary { get; set; }
 
     /// <summary>Set when this combination failed (invalid config etc.); Summary is null then.</summary>
     public string? Error { get; set; }
@@ -80,6 +103,15 @@ public class OptimizationJobStatusDto
     public DateTime? InSampleToUtc { get; set; }
     public DateTime? OutOfSampleFromUtc { get; set; }
     public DateTime? OutOfSampleToUtc { get; set; }
+
+    /// <summary>Whole window the history covered (first bar open → last bar close), once downloaded.</summary>
+    public DateTime? WindowFromUtc { get; set; }
+    public DateTime? WindowToUtc { get; set; }
+
+    /// <summary>Re-check jobs only: the source job and the window its reference results came from.</summary>
+    public Guid? SourceJobId { get; set; }
+    public DateTime? ReferenceFromUtc { get; set; }
+    public DateTime? ReferenceToUtc { get; set; }
 
     /// <summary>Number of combinations that produced a summary (Done only).</summary>
     public int OkCount { get; set; }

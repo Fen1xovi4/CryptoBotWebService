@@ -8,6 +8,7 @@ import type { PresetRow } from './optimizationPresets';
 import { PARAM_SETS_QUERY_KEY } from './SavedParamSetsPanel';
 import type {
   OptimizationComboResult,
+  OptimizationRecheckRequest,
   OptimizationStatus,
   OptimizeRequest,
   SaveTesterParamSetRequest,
@@ -54,7 +55,7 @@ interface ResultFilterRow {
 }
 
 /** Filterable metrics: same keys as the server-side sort. Drawdowns compare by magnitude. */
-const FILTER_METRICS: { key: string; label: string; oos?: boolean; defaultOp: 'ge' | 'le' }[] = [
+const FILTER_METRICS: { key: string; label: string; oos?: boolean; ref?: boolean; defaultOp: 'ge' | 'le' }[] = [
   { key: 'netPnlUsd', label: 'Net PnL $', defaultOp: 'ge' },
   { key: 'minNetPnlUsd', label: 'min PnL $ (худший из IS/OOS)', oos: true, defaultOp: 'ge' },
   { key: 'maxDrawdownUsd', label: 'Просадка $', defaultOp: 'le' },
@@ -71,6 +72,10 @@ const FILTER_METRICS: { key: string; label: string; oos?: boolean; defaultOp: 'g
   { key: 'oos:pnlToDd', label: 'OOS PnL/DD', oos: true, defaultOp: 'ge' },
   { key: 'oos:winRate', label: 'OOS WinRate %', oos: true, defaultOp: 'ge' },
   { key: 'oos:totalTrades', label: 'OOS сделок', oos: true, defaultOp: 'ge' },
+  { key: 'ref:netPnlUsd', label: 'Исх. PnL $', ref: true, defaultOp: 'ge' },
+  { key: 'ref:maxDrawdownUsd', label: 'Исх. просадка $', ref: true, defaultOp: 'le' },
+  { key: 'ref:maxDrawdownPercent', label: 'Исх. просадка %', ref: true, defaultOp: 'le' },
+  { key: 'ref:totalTrades', label: 'Исх. сделок', ref: true, defaultOp: 'ge' },
 ];
 
 function loadFilters(): ResultFilterRow[] {
@@ -248,6 +253,35 @@ export default function OptimizationPanel({ strategyType, baseConfigJson, buildR
     },
   });
 
+  const recheckMutation = useMutation({
+    mutationFn: (body: OptimizationRecheckRequest) =>
+      api.post(`/tester/optimize/${jobId}/recheck`, body).then((r) => r.data as { jobId: string; totalCombinations: number }),
+    onSuccess: (d) => {
+      setSavedIds(new Set());
+      setJobId(d.jobId);
+    },
+  });
+
+  // Same filters as on screen (not the debounced copy) — what you see is what gets re-checked.
+  const handleRecheck = () => {
+    setLocalError('');
+    const req = buildRequestBody();
+    if (!req.body) {
+      setLocalError(req.error ?? 'Некорректная форма — нужен период для перепроверки');
+      return;
+    }
+    setSortKey('netPnlUsd');
+    setSortAsc(false);
+    recheckMutation.mutate({
+      fromUtc: req.body.fromUtc,
+      toUtc: req.body.toUtc,
+      days: req.body.days,
+      pathTimeframe: req.body.pathTimeframe,
+      minTrades,
+      filters: filtersParam || null,
+    });
+  };
+
   const cancelMutation = useMutation({
     mutationFn: () => api.post(`/tester/optimize/${jobId}/cancel`),
   });
@@ -327,7 +361,10 @@ export default function OptimizationPanel({ strategyType, baseConfigJson, buildR
     const note = oos
       ? `In-sample ${fmtUsd(r.summary.netPnlUsd)} (${r.summary.totalTrades} сд., DD ${fmtUsd(-Math.abs(r.summary.maxDrawdownUsd))}) · ` +
         `out-of-sample ${status?.outOfSamplePercent ?? ''}%: ${fmtUsd(oos.netPnlUsd)} (${oos.totalTrades} сд., DD ${fmtUsd(-Math.abs(oos.maxDrawdownUsd))})`
-      : null;
+      : r.referenceSummary
+        ? `Подобран на ${(status?.referenceFromUtc ?? '?').slice(0, 10)} → ${(status?.referenceToUtc ?? '?').slice(0, 10)}: ` +
+          `${fmtUsd(r.referenceSummary.netPnlUsd)} (${r.referenceSummary.totalTrades} сд., DD ${fmtUsd(-Math.abs(r.referenceSummary.maxDrawdownUsd))})`
+        : null;
     saveMutation.mutate({
       rowIndex,
       body: {
@@ -370,6 +407,8 @@ export default function OptimizationPanel({ strategyType, baseConfigJson, buildR
   const headerCls = 'text-left font-medium pr-3 py-1.5 cursor-pointer select-none whitespace-nowrap hover:text-text-primary';
   const oosHeaderCls = `${headerCls} text-accent-blue/80`;
   const hasOos = (status?.outOfSamplePercent ?? 0) > 0;
+  const isRecheck = !!status?.sourceJobId;
+  const refHeaderCls = `${headerCls} text-accent-yellow/80`;
   const fmtDay = (iso?: string | null) => (iso ? iso.slice(0, 10) : '?');
 
   const eta =
@@ -605,6 +644,23 @@ export default function OptimizationPanel({ strategyType, baseConfigJson, buildR
                 </p>
               )}
 
+              {isRecheck && (
+                <div className="bg-accent-yellow/5 border border-accent-yellow/30 rounded-lg px-4 py-2 text-[11px] text-text-secondary space-y-1">
+                  <p>
+                    <span className="text-text-primary font-medium">Перепроверка</span> {status.total.toLocaleString('ru-RU')} отобранных комбинаций.
+                    Новый период: <span className="font-mono">{fmtDay(status.windowFromUtc)} → {fmtDay(status.windowToUtc)}</span> — основные колонки и фильтры.
+                    Исходный период: <span className="font-mono">{fmtDay(status.referenceFromUtc)} → {fmtDay(status.referenceToUtc)}</span> — жёлтые колонки «исх.».
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => { setSavedIds(new Set()); setJobId(status.sourceJobId!); }}
+                    className="text-accent-blue hover:underline"
+                  >
+                    ← к исходной оптимизации
+                  </button>
+                </div>
+              )}
+
               {okResults.length === 0 && status.okCount === 0 ? (
                 <p className="text-xs text-text-secondary">Нет успешных комбинаций.</p>
               ) : (
@@ -637,13 +693,14 @@ export default function OptimizationPanel({ strategyType, baseConfigJson, buildR
                       const known = FILTER_METRICS.some((m) => m.key === f.metric) ||
                         (f.metric.startsWith('p:') && filterParamPaths.includes(f.metric.slice(2)));
                       const ignored = (f.metric.startsWith('p:') && !jobParamPaths.includes(f.metric.slice(2))) ||
-                        (f.metric.startsWith('oos:') && !hasOos);
+                        (f.metric.startsWith('oos:') && !hasOos) ||
+                        (f.metric.startsWith('ref:') && !isRecheck);
                       const badValue = f.value.trim() !== '' && !Number.isFinite(Number(f.value));
                       return (
                         <span
                           key={f.id}
                           className={`flex items-center gap-1 border border-border rounded-lg px-1.5 py-0.5 ${ignored ? 'opacity-50' : ''}`}
-                          title={ignored ? 'Не применяется к этому прогону (нет OOS или параметр не перебирался)' : undefined}
+                          title={ignored ? 'Не применяется к этому прогону (нет OOS / это не перепроверка / параметр не перебирался)' : undefined}
                         >
                           <select
                             value={f.metric}
@@ -654,7 +711,7 @@ export default function OptimizationPanel({ strategyType, baseConfigJson, buildR
                             className={`${inputCls} py-0.5 px-1 text-[11px]`}
                           >
                             {!known && <option value={f.metric}>{f.metric}</option>}
-                            {FILTER_METRICS.filter((m) => !m.oos || hasOos || m.key === f.metric).map((m) => (
+                            {FILTER_METRICS.filter((m) => ((!m.oos || hasOos) && (!m.ref || isRecheck)) || m.key === f.metric).map((m) => (
                               <option key={m.key} value={m.key}>{m.label}</option>
                             ))}
                             {filterParamPaths.map((p) => (
@@ -708,6 +765,26 @@ export default function OptimizationPanel({ strategyType, baseConfigJson, buildR
                     <span className="opacity-70">все условия одновременно; просадка сравнивается по модулю</span>
                   </div>
 
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-text-secondary mb-2">
+                    <button
+                      type="button"
+                      onClick={handleRecheck}
+                      disabled={recheckMutation.isPending || isActive || status.okCount - status.filteredOutCount === 0}
+                      className="border border-accent-blue/50 text-accent-blue hover:bg-accent-blue/10 disabled:opacity-50 rounded-lg px-3 py-1 font-medium transition-colors"
+                    >
+                      {recheckMutation.isPending
+                        ? 'Запуск…'
+                        : `Перепроверить отобранные (${(status.okCount - status.filteredOutCount).toLocaleString('ru-RU')}) на периоде из формы`}
+                    </button>
+                    <span className="opacity-70">
+                      Поменяйте период в форме (например, на 3 года) — комбинации, прошедшие фильтры, прогонятся на нём с теми же параметрами,
+                      а фильтры применятся уже к новому периоду. Строже — брать период без участка, на котором подбирали.
+                    </span>
+                  </div>
+                  {recheckMutation.isError && (
+                    <p className="text-xs text-accent-red mb-1">{describeError(recheckMutation.error)}</p>
+                  )}
+
                   {statusError && (
                     <p className="text-xs text-accent-red mb-1">{describeError(statusError)}</p>
                   )}
@@ -736,6 +813,14 @@ export default function OptimizationPanel({ strategyType, baseConfigJson, buildR
                         <th className={headerCls} onClick={() => clickSort('feesUsd')}>Комиссии{sortMark('feesUsd')}</th>
                         <th className={headerCls} onClick={() => clickSort('maxNotionalUsd')}>Пик ном.{sortMark('maxNotionalUsd')}</th>
                         <th className={headerCls} onClick={() => clickSort('unrealizedPnlAtEndUsd')}>Незафикс.{sortMark('unrealizedPnlAtEndUsd')}</th>
+                        {isRecheck && (
+                          <>
+                            <th className={refHeaderCls} onClick={() => clickSort('ref:netPnlUsd')} title="На исходном периоде">исх. PnL{sortMark('ref:netPnlUsd')}</th>
+                            <th className={refHeaderCls} onClick={() => clickSort('ref:maxDrawdownUsd')} title="На исходном периоде">исх. DD ${sortMark('ref:maxDrawdownUsd')}</th>
+                            <th className={refHeaderCls} onClick={() => clickSort('ref:maxDrawdownPercent')} title="На исходном периоде">исх. DD %{sortMark('ref:maxDrawdownPercent')}</th>
+                            <th className={refHeaderCls} onClick={() => clickSort('ref:totalTrades')} title="На исходном периоде">исх. сделок{sortMark('ref:totalTrades')}</th>
+                          </>
+                        )}
                         {hasOos && (
                           <>
                             <th className={oosHeaderCls} onClick={() => clickSort('oos:netPnlUsd')}>OOS PnL{sortMark('oos:netPnlUsd')}</th>
@@ -773,6 +858,16 @@ export default function OptimizationPanel({ strategyType, baseConfigJson, buildR
                           <td className={`pr-3 py-1.5 font-mono ${r.summary.unrealizedPnlAtEndUsd >= 0 ? 'text-green-400' : 'text-red-400'}`}>
                             {fmtUsd(r.summary.unrealizedPnlAtEndUsd)}
                           </td>
+                          {isRecheck && (r.referenceSummary ? (
+                            <>
+                              <td className={`pr-3 py-1.5 font-mono bg-accent-yellow/5 ${r.referenceSummary.netPnlUsd >= 0 ? 'text-green-400' : 'text-red-400'}`}>{fmtUsd(r.referenceSummary.netPnlUsd)}</td>
+                              <td className="pr-3 py-1.5 font-mono bg-accent-yellow/5 text-red-400">{fmtUsd(-Math.abs(r.referenceSummary.maxDrawdownUsd))}</td>
+                              <td className="pr-3 py-1.5 font-mono bg-accent-yellow/5 text-red-400">{r.referenceSummary.maxDrawdownPercent.toFixed(2)}%</td>
+                              <td className="pr-3 py-1.5 font-mono bg-accent-yellow/5">{r.referenceSummary.totalTrades}</td>
+                            </>
+                          ) : (
+                            <td colSpan={4} className="pr-3 py-1.5 text-text-secondary">—</td>
+                          ))}
                           {hasOos && (r.oosSummary ? (
                             <>
                               <td className={`pr-3 py-1.5 font-mono bg-accent-blue/5 ${r.oosSummary.netPnlUsd >= 0 ? 'text-green-400' : 'text-red-400'}`}>{fmtUsd(r.oosSummary.netPnlUsd)}</td>

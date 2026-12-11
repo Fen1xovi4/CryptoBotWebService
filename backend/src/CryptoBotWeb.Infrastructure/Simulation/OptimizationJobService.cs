@@ -49,6 +49,11 @@ public class OptimizationJobService
         public OptimizationComboResult[]? Results;
         public int OutOfSamplePercent;
         public DateTime? InSampleFrom, InSampleTo, OosFrom, OosTo;
+        public DateTime? WindowFrom, WindowTo;
+        /// <summary>The run's own request — the base a re-check of this job replays from.</summary>
+        public OptimizationRunRequest Request = null!;
+        public Guid? SourceJobId;
+        public DateTime? ReferenceFrom, ReferenceTo;
         public readonly CancellationTokenSource Cts = new();
         public readonly DateTime StartedUtc = DateTime.UtcNow;
         public DateTime? FinishedUtc;
@@ -66,18 +71,104 @@ public class OptimizationJobService
         if (request.OutOfSamplePercent is < 0 or > 50)
             throw new ArgumentException("Доля проверочного периода (out-of-sample) должна быть от 0 до 50%.");
 
-        Job job;
+        return StartCore(new Job { Total = combos.Count, OutOfSamplePercent = request.OutOfSamplePercent, Request = request },
+            account, combos, references: null);
+    }
+
+    /// <summary>What a re-check will run: the source job's request on a new window plus its surviving combos.</summary>
+    public sealed class RecheckPlan
+    {
+        public required OptimizationRunRequest Request { get; init; }
+        public required List<Dictionary<string, decimal>> Combos { get; init; }
+        public required SimulationRunSummary?[] References { get; init; }
+        public required Guid SourceJobId { get; init; }
+        public DateTime? ReferenceFrom { get; init; }
+        public DateTime? ReferenceTo { get; init; }
+    }
+
+    /// <summary>
+    /// Picks the combinations of a finished job that pass the given filters (as the result page
+    /// shows them) and clones its request onto the new window. Throws <see cref="ArgumentException"/>
+    /// when the source is gone/unfinished or nothing passes. Returns null for an unknown job.
+    /// </summary>
+    public RecheckPlan? PrepareRecheck(Guid sourceJobId, OptimizationRecheckRequest recheck)
+    {
+        if (!_jobs.TryGetValue(sourceJobId, out var src))
+            return null;
+        if (src.Status != "Done" || src.Results == null)
+            throw new ArgumentException("Перепроверить можно только завершённую оптимизацию.");
+
+        var kept = ApplyFilters(src.Results.Where(r => r.Summary != null).ToList(),
+            Math.Max(0, recheck.MinTrades), ParseFilters(recheck.Filters));
+        if (kept.Count == 0)
+            throw new ArgumentException("Под фильтры не подходит ни одна комбинация — перепроверять нечего.");
+
+        var s = src.Request;
+        var request = new OptimizationRunRequest
+        {
+            AccountId = s.AccountId,
+            StrategyType = s.StrategyType,
+            Symbol = s.Symbol,
+            SecondSymbol = s.SecondSymbol,
+            FromUtc = recheck.FromUtc,
+            ToUtc = recheck.ToUtc,
+            Days = recheck.Days,
+            PathTimeframe = string.IsNullOrWhiteSpace(recheck.PathTimeframe) ? s.PathTimeframe : recheck.PathTimeframe!,
+            ConfigJson = s.ConfigJson,
+            MakerFeeRate = s.MakerFeeRate,
+            TakerFeeRate = s.TakerFeeRate,
+            Parameters = s.Parameters,
+            OutOfSamplePercent = 0,
+        };
+        return new RecheckPlan
+        {
+            Request = request,
+            Combos = kept.Select(r => r.Parameters).ToList(),
+            References = kept.Select(r => r.Summary).ToArray(),
+            SourceJobId = src.Id,
+            // The reference results are the in-sample run when the source had a split.
+            ReferenceFrom = src.InSampleFrom ?? src.WindowFrom,
+            ReferenceTo = src.InSampleTo ?? src.WindowTo,
+        };
+    }
+
+    public OptimizationStartResponse StartRecheck(RecheckPlan plan, ExchangeAccount account) =>
+        StartCore(new Job
+        {
+            Total = plan.Combos.Count,
+            Request = plan.Request,
+            SourceJobId = plan.SourceJobId,
+            ReferenceFrom = plan.ReferenceFrom,
+            ReferenceTo = plan.ReferenceTo,
+        }, account, plan.Combos, plan.References);
+
+    private OptimizationStartResponse StartCore(
+        Job job, ExchangeAccount account, List<Dictionary<string, decimal>> combos, SimulationRunSummary?[]? references)
+    {
         lock (_startLock)
         {
             if (_jobs.Values.Any(j => !j.IsFinished))
                 throw new InvalidOperationException("Оптимизация уже выполняется — дождитесь завершения или отмените её.");
-            job = new Job { Total = combos.Count, OutOfSamplePercent = request.OutOfSamplePercent };
             _jobs[job.Id] = job;
             PruneFinished();
         }
 
-        _ = Task.Run(() => RunJobAsync(job, request, account, combos));
+        _ = Task.Run(() => RunJobAsync(job, job.Request, account, combos, references));
         return new OptimizationStartResponse { JobId = job.Id, TotalCombinations = combos.Count };
+    }
+
+    /// <summary>minTrades (on the in-sample and, when present, out-of-sample run) AND every metric filter.</summary>
+    private static List<OptimizationComboResult> ApplyFilters(
+        List<OptimizationComboResult> ok, int minTrades, List<ResultFilter> filters)
+    {
+        if (minTrades <= 0 && filters.Count == 0)
+            return ok;
+        return ok.Where(r =>
+                (minTrades <= 0
+                 || (r.Summary!.TotalTrades >= minTrades
+                     && (r.OosSummary == null || r.OosSummary.TotalTrades >= minTrades)))
+                && filters.All(f => f.Passes(r)))
+            .ToList();
     }
 
     /// <summary>
@@ -108,6 +199,11 @@ public class OptimizationJobService
             InSampleToUtc = job.InSampleTo,
             OutOfSampleFromUtc = job.OosFrom,
             OutOfSampleToUtc = job.OosTo,
+            WindowFromUtc = job.WindowFrom,
+            WindowToUtc = job.WindowTo,
+            SourceJobId = job.SourceJobId,
+            ReferenceFromUtc = job.ReferenceFrom,
+            ReferenceToUtc = job.ReferenceTo,
             ElapsedSeconds = Math.Round(((job.FinishedUtc ?? DateTime.UtcNow) - job.StartedUtc).TotalSeconds, 1)
         };
         if (job.Status == "Done" && job.Results != null)
@@ -120,17 +216,9 @@ public class OptimizationJobService
 
             // Too few trades = no statistics: the filter applies to the in-sample run (and the
             // out-of-sample one when present), so a "winner" with 3 lucky fills doesn't top the table.
-            if (minTrades > 0 || parsedFilters.Count > 0)
-            {
-                var kept = ok.Where(r =>
-                        (minTrades <= 0
-                         || (r.Summary!.TotalTrades >= minTrades
-                             && (r.OosSummary == null || r.OosSummary.TotalTrades >= minTrades)))
-                        && parsedFilters.All(f => f.Passes(r)))
-                    .ToList();
-                dto.FilteredOutCount = ok.Count - kept.Count;
-                ok = kept;
-            }
+            var kept = ApplyFilters(ok, minTrades, parsedFilters);
+            dto.FilteredOutCount = ok.Count - kept.Count;
+            ok = kept;
 
             var metric = MetricSelector(string.IsNullOrWhiteSpace(sortBy) ? "netPnlUsd" : sortBy!);
             var ordered = desc ? ok.OrderByDescending(metric) : ok.OrderBy(metric);
@@ -155,6 +243,11 @@ public class OptimizationJobService
         {
             var inner = SummaryMetric(sortBy[4..]);
             return r => r.OosSummary == null ? decimal.MinValue : inner(r.OosSummary);
+        }
+        if (sortBy.StartsWith("ref:", StringComparison.Ordinal))
+        {
+            var inner = SummaryMetric(sortBy[4..]);
+            return r => r.ReferenceSummary == null ? decimal.MinValue : inner(r.ReferenceSummary);
         }
         if (sortBy.Equals("minNetPnlUsd", StringComparison.OrdinalIgnoreCase))
             return r => r.OosSummary == null ? r.Summary!.NetPnlUsd : Math.Min(r.Summary!.NetPnlUsd, r.OosSummary.NetPnlUsd);
@@ -194,7 +287,8 @@ public class OptimizationJobService
         private static Func<OptimizationComboResult, decimal> BuildSelector(string metric)
         {
             var inner = MetricSelector(metric);
-            var bare = metric.StartsWith("oos:", StringComparison.Ordinal) ? metric[4..] : metric;
+            var bare = metric.StartsWith("oos:", StringComparison.Ordinal) || metric.StartsWith("ref:", StringComparison.Ordinal)
+                ? metric[4..] : metric;
             return bare.StartsWith("maxdrawdown", StringComparison.OrdinalIgnoreCase)
                 ? r => Math.Abs(inner(r))
                 : inner;
@@ -203,6 +297,8 @@ public class OptimizationJobService
         public bool Passes(OptimizationComboResult r)
         {
             if (Metric.StartsWith("oos:", StringComparison.Ordinal) && r.OosSummary == null)
+                return true;
+            if (Metric.StartsWith("ref:", StringComparison.Ordinal) && r.ReferenceSummary == null)
                 return true;
             var v = _selector(r);
             return GreaterOrEqual ? v >= Value : v <= Value;
@@ -256,7 +352,7 @@ public class OptimizationJobService
 
     private async Task RunJobAsync(
         Job job, OptimizationRunRequest request, ExchangeAccount account,
-        List<Dictionary<string, decimal>> combos)
+        List<Dictionary<string, decimal>> combos, SimulationRunSummary?[]? references)
     {
         var ct = job.Cts.Token;
         try
@@ -274,6 +370,11 @@ public class OptimizationJobService
 
             job.History = engine.BuildHistoryStats(request, stats, account.ExchangeType);
             job.Warnings = baseCtx.Warnings.ToList();
+            if (baseCtx.PathCandles.Count > 0)
+            {
+                job.WindowFrom = baseCtx.PathCandles[0].OpenTime;
+                job.WindowTo = baseCtx.PathCandles[^1].CloseTime;
+            }
 
             // Out-of-sample split: the tail of the window is held out and replayed separately.
             // The OOS run starts cold at the boundary, so indicator strategies spend their warm-up
@@ -301,7 +402,7 @@ public class OptimizationJobService
 
             Parallel.For(0, combos.Count, options, i =>
             {
-                var entry = new OptimizationComboResult { Parameters = combos[i] };
+                var entry = new OptimizationComboResult { Parameters = combos[i], ReferenceSummary = references?[i] };
                 try
                 {
                     var configJson = ConfigJsonMutator.Apply(request.ConfigJson, combos[i]);

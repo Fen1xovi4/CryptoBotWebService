@@ -151,6 +151,35 @@ public class TesterController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Replays the combinations of a finished job that pass the given filters on another window
+    /// (e.g. fitted on 1 year → checked on 3). Starts a new job; poll it like any optimization.
+    /// </summary>
+    [HttpPost("optimize/{jobId:guid}/recheck")]
+    public async Task<IActionResult> RecheckOptimization(Guid jobId, [FromBody] OptimizationRecheckRequest request)
+    {
+        try
+        {
+            var plan = _optimizer.PrepareRecheck(jobId, request);
+            if (plan == null)
+                return NotFound(new { message = "Исходная оптимизация не найдена (API перезапускался?) — запустите её заново." });
+
+            var account = await LoadOwnedAccountAsync(plan.Request.AccountId);
+            if (account == null)
+                return NotFound();
+
+            return Ok(_optimizer.StartRecheck(plan, account));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
+    }
+
     [HttpPost("optimize/{jobId:guid}/cancel")]
     public IActionResult CancelOptimization(Guid jobId) =>
         _optimizer.Cancel(jobId) ? Ok() : NotFound();
