@@ -86,8 +86,11 @@ public class OptimizationJobService
     /// "p:&lt;path&gt;" for a swept parameter) and cut to <paramref name="limit"/> rows.
     /// </summary>
     public OptimizationJobStatusDto? GetStatus(
-        Guid jobId, string? sortBy = null, bool desc = true, int limit = DefaultPageSize, int minTrades = 0)
+        Guid jobId, string? sortBy = null, bool desc = true, int limit = DefaultPageSize, int minTrades = 0,
+        string? filters = null)
     {
+        var parsedFilters = ParseFilters(filters);
+
         if (!_jobs.TryGetValue(jobId, out var job))
             return null;
 
@@ -117,10 +120,14 @@ public class OptimizationJobService
 
             // Too few trades = no statistics: the filter applies to the in-sample run (and the
             // out-of-sample one when present), so a "winner" with 3 lucky fills doesn't top the table.
-            if (minTrades > 0)
+            if (minTrades > 0 || parsedFilters.Count > 0)
             {
-                var kept = ok.Where(r => r.Summary!.TotalTrades >= minTrades
-                                         && (r.OosSummary == null || r.OosSummary.TotalTrades >= minTrades)).ToList();
+                var kept = ok.Where(r =>
+                        (minTrades <= 0
+                         || (r.Summary!.TotalTrades >= minTrades
+                             && (r.OosSummary == null || r.OosSummary.TotalTrades >= minTrades)))
+                        && parsedFilters.All(f => f.Passes(r)))
+                    .ToList();
                 dto.FilteredOutCount = ok.Count - kept.Count;
                 ok = kept;
             }
@@ -173,6 +180,61 @@ public class OptimizationJobService
             "openpositionsatend" => s => s.OpenPositionsAtEnd,
             _ => s => s.NetPnlUsd,
         };
+
+    /// <summary>
+    /// One result filter: "&lt;metric&gt;:&lt;ge|le&gt;:&lt;value&gt;". Metric names are the sort keys
+    /// (summary metric, "oos:&lt;metric&gt;", "minNetPnlUsd", "p:&lt;path&gt;"). Drawdowns compare by
+    /// magnitude ("DD ≤ 100" means a drawdown of at most 100$ whatever sign the simulator used).
+    /// An "oos:" filter on a combo without an out-of-sample run passes — there is nothing to judge.
+    /// </summary>
+    private sealed record ResultFilter(string Metric, bool GreaterOrEqual, decimal Value)
+    {
+        private readonly Func<OptimizationComboResult, decimal> _selector = BuildSelector(Metric);
+
+        private static Func<OptimizationComboResult, decimal> BuildSelector(string metric)
+        {
+            var inner = MetricSelector(metric);
+            var bare = metric.StartsWith("oos:", StringComparison.Ordinal) ? metric[4..] : metric;
+            return bare.StartsWith("maxdrawdown", StringComparison.OrdinalIgnoreCase)
+                ? r => Math.Abs(inner(r))
+                : inner;
+        }
+
+        public bool Passes(OptimizationComboResult r)
+        {
+            if (Metric.StartsWith("oos:", StringComparison.Ordinal) && r.OosSummary == null)
+                return true;
+            var v = _selector(r);
+            return GreaterOrEqual ? v >= Value : v <= Value;
+        }
+    }
+
+    /// <summary>
+    /// Parses ';'-separated "metric:op:value" filters. The metric itself may contain ':'
+    /// ("oos:winRate", "p:levels[0].buyPrice"), so op and value are taken from the right.
+    /// </summary>
+    private static List<ResultFilter> ParseFilters(string? filters)
+    {
+        var list = new List<ResultFilter>();
+        if (string.IsNullOrWhiteSpace(filters))
+            return list;
+        foreach (var raw in filters.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var lastColon = raw.LastIndexOf(':');
+            var opColon = lastColon > 0 ? raw.LastIndexOf(':', lastColon - 1) : -1;
+            if (opColon <= 0)
+                throw new ArgumentException($"Некорректный фильтр «{raw}»: ожидается metric:ge|le:value.");
+            var metric = raw[..opColon];
+            var op = raw[(opColon + 1)..lastColon].ToLowerInvariant();
+            if (op is not ("ge" or "le"))
+                throw new ArgumentException($"Некорректный оператор в фильтре «{raw}»: ge или le.");
+            if (!decimal.TryParse(raw[(lastColon + 1)..], System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var value))
+                throw new ArgumentException($"Некорректное значение в фильтре «{raw}».");
+            list.Add(new ResultFilter(metric, op == "ge", value));
+        }
+        return list;
+    }
 
     // Same convention as the UI's PnL/DD column: no drawdown → +∞ for a profit, 0 otherwise.
     private static decimal PnlToDd(SimulationRunSummary s)

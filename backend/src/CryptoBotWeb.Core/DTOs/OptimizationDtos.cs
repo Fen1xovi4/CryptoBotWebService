@@ -84,7 +84,7 @@ public class OptimizationJobStatusDto
     /// <summary>Number of combinations that produced a summary (Done only).</summary>
     public int OkCount { get; set; }
 
-    /// <summary>Combinations hidden from the page by the minTrades filter (Done only).</summary>
+    /// <summary>Combinations hidden from the page by the minTrades / metric filters (Done only).</summary>
     public int FilteredOutCount { get; set; }
 
     /// <summary>Number of combinations that failed validation/run (Done only).</summary>

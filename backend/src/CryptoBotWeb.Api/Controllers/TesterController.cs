@@ -137,10 +137,18 @@ public class TesterController : ControllerBase
     [HttpGet("optimize/{jobId:guid}")]
     public IActionResult GetOptimization(
         Guid jobId, [FromQuery] string? sortBy, [FromQuery] bool desc = true,
-        [FromQuery] int limit = OptimizationJobService.DefaultPageSize, [FromQuery] int minTrades = 0)
+        [FromQuery] int limit = OptimizationJobService.DefaultPageSize, [FromQuery] int minTrades = 0,
+        [FromQuery] string? filters = null)
     {
-        var status = _optimizer.GetStatus(jobId, sortBy, desc, limit, Math.Max(0, minTrades));
-        return status == null ? NotFound() : Ok(status);
+        try
+        {
+            var status = _optimizer.GetStatus(jobId, sortBy, desc, limit, Math.Max(0, minTrades), filters);
+            return status == null ? NotFound() : Ok(status);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
     }
 
     [HttpPost("optimize/{jobId:guid}/cancel")]
