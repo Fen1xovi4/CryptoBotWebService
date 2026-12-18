@@ -30,6 +30,12 @@ public class KlineHistoryCache
     /// </summary>
     private static readonly TimeSpan LiveTailMargin = TimeSpan.FromMinutes(3);
 
+    /// <summary>
+    /// Gaps are downloaded and committed in chunks of this many bars (~30 days of 1m), so a
+    /// failure deep into a long download only loses the chunk in flight.
+    /// </summary>
+    private const int ChunkBars = 43_200;
+
     private readonly AppDbContext _db;
     private readonly ILogger<KlineHistoryCache> _logger;
 
@@ -92,20 +98,33 @@ public class KlineHistoryCache
             }
             if (cursor < cacheTo) gaps.Add((cursor, cacheTo));
 
+            // A big gap (a year of 1m = ~500 pages) is downloaded and stored in chunks, newest
+            // first: if the exchange fails mid-way, every finished chunk stays cached and the
+            // next run resumes from where this one stopped instead of starting over.
+            var chunkSpan = TimeSpan.FromTicks(span.Ticks * ChunkBars);
             foreach (var gap in gaps)
             {
-                ct.ThrowIfCancellationRequested();
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                var fresh = await download(gap.From, gap.To, ct);
-                sw.Stop();
-                if (stats != null) { stats.Downloaded += fresh.Count; stats.GapsFilled++; stats.DownloadSeconds += sw.Elapsed.TotalSeconds; }
+                if (stats != null) stats.GapsFilled++;
+                var chunkTo = gap.To;
+                while (chunkTo > gap.From)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var chunkFrom = chunkTo - gap.From > chunkSpan ? chunkTo - chunkSpan : gap.From;
 
-                await StoreAsync(exchange, symbol, timeframe, gap.From, gap.To, fresh, ct);
-                _logger.LogInformation("Kline cache: {Exchange} {Symbol} {Tf} filled gap [{From:u} .. {To:u}) with {Count} candles in {Sec:0.0}s",
-                    exchange, symbol, timeframe, gap.From, gap.To, fresh.Count, sw.Elapsed.TotalSeconds);
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    var fresh = await download(chunkFrom, chunkTo, ct);
+                    sw.Stop();
+                    if (stats != null) { stats.Downloaded += fresh.Count; stats.DownloadSeconds += sw.Elapsed.TotalSeconds; }
 
-                foreach (var c in fresh)
-                    if (c.OpenTime >= fromUtc && c.OpenTime < toUtc) merged[c.OpenTime] = c;
+                    await StoreAsync(exchange, symbol, timeframe, chunkFrom, chunkTo, fresh, ct);
+                    _logger.LogInformation("Kline cache: {Exchange} {Symbol} {Tf} filled gap [{From:u} .. {To:u}) with {Count} candles in {Sec:0.0}s",
+                        exchange, symbol, timeframe, chunkFrom, chunkTo, fresh.Count, sw.Elapsed.TotalSeconds);
+
+                    foreach (var c in fresh)
+                        if (c.OpenTime >= fromUtc && c.OpenTime < toUtc) merged[c.OpenTime] = c;
+
+                    chunkTo = chunkFrom;
+                }
             }
 
             // Everything in [fromUtc, cacheTo) is now covered — read it back in one pass (what was
