@@ -130,6 +130,16 @@ public class MaratGSimulator : IStrategySimulator
                 else CheckTpSl(config, state, c, ledger);
             }
 
+            // 2b) Drawdown-scale ruin: the series lost the whole balance — no more trades (live stops the bot).
+            if (state.Position == null && MartingaleDrawdownScale.IsBlown(config, state.RunningPnlDollar))
+            {
+                state.BlownAt = c.CloseTime;
+                result.Warnings.Add(
+                    $"Счёт обнулён {c.CloseTime:yyyy-MM-dd HH:mm} UTC: убыток серии ${Math.Round(-state.RunningPnlDollar, 2)} " +
+                    $"≥ баланса ${config.DrawdownBalance} — дальше прогон не торгует (живой бот остановится).");
+                break;
+            }
+
             // 3) Flush every timeframe bucket that has now closed at/before this candle's close.
             bool closedBucketThisCandle = false;
             while (aggIdx < agg.Count && bucketEnd[aggIdx] <= c.CloseTime)
@@ -152,6 +162,8 @@ public class MaratGSimulator : IStrategySimulator
         result.Trades.AddRange(ledger.Trades);
         result.EquityCurve.AddRange(ledger.EquityCurve);
         BuildSummary(result, ledger, state, path, lastPrice);
+        if (state.BlownAt.HasValue)
+            result.Summary.Extras.Add(new SimSummaryExtra { Label = "Счёт обнулён", Value = $"{state.BlownAt.Value:yyyy-MM-dd HH:mm} UTC" });
         return result;
     }
 
@@ -623,6 +635,7 @@ public class MaratGSimulator : IStrategySimulator
         public int ConsecutiveLosses { get; set; }
         public decimal RunningPnlDollar { get; set; }
         public int DrawdownLevel { get; set; }
+        public DateTime? BlownAt { get; set; }
 
         // Grid (MaratGGrid)
         public bool Grid { get; set; }

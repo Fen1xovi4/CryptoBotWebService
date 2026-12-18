@@ -95,6 +95,15 @@ public class BybitFuturesExchangeService : IFuturesExchangeService
         var result = await _client.V5Api.ExchangeData.GetKlinesAsync(
             Category.Linear, bybitSymbol, interval, limit: limit);
 
+        // Rate-limit rejections come in bursts at candle closes; a short jittered retry usually
+        // lands after the burst instead of failing the whole tick.
+        for (var attempt = 1; !result.Success && attempt <= 2 && IsTransient(result.Error); attempt++)
+        {
+            await Task.Delay(Random.Shared.Next(300, 900) * attempt);
+            result = await _client.V5Api.ExchangeData.GetKlinesAsync(
+                Category.Linear, bybitSymbol, interval, limit: limit);
+        }
+
         if (!result.Success)
             throw new Exception($"Bybit GetKlines failed: {result.Error?.Message ?? "unknown error"}");
         if (result.Data?.List == null)
@@ -126,12 +135,28 @@ public class BybitFuturesExchangeService : IFuturesExchangeService
     private const int _rangeMaxRetries = 6;
     private const int _rangeRetryBaseDelayMs = 500;
 
-    // Bybit surfaces rate-limit rejection as "Too many visits. Exceeded the API Rate Limit."
-    // Treat those as transient (retryable); everything else is a hard failure.
-    private static bool IsTransient(string? errorMessage) =>
-        errorMessage != null &&
-        (errorMessage.Contains("rate limit", StringComparison.OrdinalIgnoreCase)
-         || errorMessage.Contains("too many", StringComparison.OrdinalIgnoreCase));
+    // Retryable: rate-limit rejections ("Too many visits. Exceeded the API Rate Limit.", 10006),
+    // Bybit-side service hiccups (10016 "svc error: Get kline failed", 10000 server timeout) and
+    // transport failures/timeouts. Anything else (bad symbol, bad params) is a hard failure.
+    private static bool IsTransient(CryptoExchange.Net.Objects.Error? error)
+    {
+        if (error == null) return false;
+        if (error.IsTransient) return true;
+        if (error.Code is 10000 or 10006 or 10016 or 429 or >= 500 and < 600) return true;
+        var m = error.Message ?? string.Empty;
+        return m.Contains("rate limit", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("too many", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("svc error", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("timeout", StringComparison.OrdinalIgnoreCase)
+            || m.Contains("timed out", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string DescribeError(CryptoExchange.Net.Objects.Error? error)
+    {
+        if (error == null) return "unknown error";
+        var code = error.Code.HasValue ? $" (code {error.Code})" : string.Empty;
+        return $"{error.Message ?? "no message"}{code}";
+    }
 
     public async Task<List<CandleDto>> GetKlinesRangeAsync(
         string symbol, string timeframe, DateTime fromUtc, DateTime toUtc, CancellationToken ct = default)
@@ -155,7 +180,7 @@ public class BybitFuturesExchangeService : IFuturesExchangeService
 
             // Rate-limit / transient failures are retried with exponential backoff — over a long
             // window we make hundreds of paged requests, and a single 429 shouldn't kill the run.
-            for (var attempt = 0; !result.Success && IsTransient(result.Error?.Message) && attempt < _rangeMaxRetries; attempt++)
+            for (var attempt = 0; !result.Success && IsTransient(result.Error) && attempt < _rangeMaxRetries; attempt++)
             {
                 await Task.Delay(_rangeRetryBaseDelayMs * (int)Math.Pow(2, attempt), ct);
                 result = await _client.V5Api.ExchangeData.GetKlinesAsync(
@@ -164,7 +189,7 @@ public class BybitFuturesExchangeService : IFuturesExchangeService
             }
 
             if (!result.Success)
-                throw new Exception($"Bybit GetKlinesRange failed for {symbol}: {result.Error?.Message ?? "unknown error"}");
+                throw new Exception($"Bybit GetKlinesRange failed for {symbol}: {DescribeError(result.Error)}");
 
             var rows = result.Data?.List?.ToList();
             if (rows == null || rows.Count == 0) break;
@@ -220,7 +245,7 @@ public class BybitFuturesExchangeService : IFuturesExchangeService
                 Category.Linear, bybitSymbol,
                 startTime: fromUtc, endTime: cursorEnd, limit: pageSize, ct: ct);
 
-            for (var attempt = 0; !result.Success && IsTransient(result.Error?.Message) && attempt < _rangeMaxRetries; attempt++)
+            for (var attempt = 0; !result.Success && IsTransient(result.Error) && attempt < _rangeMaxRetries; attempt++)
             {
                 await Task.Delay(_rangeRetryBaseDelayMs * (int)Math.Pow(2, attempt), ct);
                 result = await _client.V5Api.ExchangeData.GetFundingRateHistoryAsync(
@@ -229,7 +254,7 @@ public class BybitFuturesExchangeService : IFuturesExchangeService
             }
 
             if (!result.Success)
-                throw new Exception($"Bybit GetFundingHistory failed for {symbol}: {result.Error?.Message ?? "unknown error"}");
+                throw new Exception($"Bybit GetFundingHistory failed for {symbol}: {DescribeError(result.Error)}");
 
             var rows = result.Data?.List?.ToList();
             if (rows == null || rows.Count == 0) break;

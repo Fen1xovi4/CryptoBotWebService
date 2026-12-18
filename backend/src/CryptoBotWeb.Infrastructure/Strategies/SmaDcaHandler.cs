@@ -45,13 +45,15 @@ public class SmaDcaHandler : IStrategyHandler
     private readonly AppDbContext _db;
     private readonly ILogger<SmaDcaHandler> _logger;
     private readonly ITelegramSignalService _telegramSignalService;
+    private readonly ICandleStreamService _candles;
 
     public SmaDcaHandler(AppDbContext db, ILogger<SmaDcaHandler> logger,
-        ITelegramSignalService telegramSignalService)
+        ITelegramSignalService telegramSignalService, ICandleStreamService candles)
     {
         _db = db;
         _logger = logger;
         _telegramSignalService = telegramSignalService;
+        _candles = candles;
     }
 
     public async Task ProcessAsync(Strategy strategy, IFuturesExchangeService exchange, CancellationToken ct)
@@ -227,7 +229,7 @@ public class SmaDcaHandler : IStrategyHandler
 
         // 3. Fetch candles for SMA. 2× period gives a fully-warmed seed window.
         var needsCandles = config.SmaPeriod * 2;
-        var candles = await exchange.GetKlinesAsync(config.Symbol, config.Timeframe, needsCandles);
+        var candles = await _candles.GetKlinesAsync(strategy.Account, exchange, config.Symbol, config.Timeframe, needsCandles, ct);
         if (candles.Count < config.SmaPeriod + 1)
         {
             _logger.LogWarning("Not enough candles ({Count}/{Need}) for SmaDca strategy {Id}",

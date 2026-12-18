@@ -460,6 +460,13 @@ public class StrategiesController : ControllerBase
                 RunningPnlDollar = prevState.RunningPnlDollar,
                 DrawdownLevel = prevState.DrawdownLevel
             };
+            // A series that lost the whole drawdown balance stopped the bot; a manual start begins a new series.
+            var emaCfg = JsonSerializer.Deserialize<EmaBounceConfig>(strategy.ConfigJson, jsonOpts);
+            if (emaCfg != null && MartingaleDrawdownScale.IsBlown(emaCfg, freshState.RunningPnlDollar))
+            {
+                freshState.RunningPnlDollar = 0;
+                freshState.DrawdownLevel = 0;
+            }
             strategy.StateJson = JsonSerializer.Serialize(freshState, jsonOpts);
         }
 
@@ -504,6 +511,8 @@ public class StrategiesController : ControllerBase
             stratConfig["gridLotSize"] = v;
         if (wsConfig.TryGetValue("drawdownTarget", out v))
             stratConfig["drawdownTarget"] = v;
+        if (wsConfig.TryGetValue("drawdownMaxSteps", out v))
+            stratConfig["drawdownMaxSteps"] = v;
 
         return JsonSerializer.Serialize(stratConfig);
     }

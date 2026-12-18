@@ -165,7 +165,19 @@ export interface OptimizationComboResult {
   summary?: SimulationSummary | null;
   /** Out-of-sample result; null when the split is off. */
   oosSummary?: SimulationSummary | null;
+  /** Re-check jobs only: the result in the source job (its in-sample run). */
+  referenceSummary?: SimulationSummary | null;
   error?: string | null;
+}
+
+/** POST /tester/optimize/{jobId}/recheck — replay the filtered combos of a job on another window. */
+export interface OptimizationRecheckRequest {
+  fromUtc?: string | null;
+  toUtc?: string | null;
+  days: number;
+  pathTimeframe?: string | null;
+  minTrades: number;
+  filters?: string | null;
 }
 
 export interface OptimizationStatus {
@@ -182,10 +194,17 @@ export interface OptimizationStatus {
   inSampleToUtc?: string | null;
   outOfSampleFromUtc?: string | null;
   outOfSampleToUtc?: string | null;
+  /** Whole window the history covered. */
+  windowFromUtc?: string | null;
+  windowToUtc?: string | null;
+  /** Re-check jobs only: the source job and the window of its reference results. */
+  sourceJobId?: string | null;
+  referenceFromUtc?: string | null;
+  referenceToUtc?: string | null;
   /** Successful / failed combination counts (Done only). */
   okCount: number;
   failedCount: number;
-  /** Rows hidden by the minTrades filter (Done only). */
+  /** Rows hidden by the minTrades / metric filters (Done only). */
   filteredOutCount: number;
   firstError?: string | null;
   /** Present only when status === 'Done': one page, already sorted server-side by the requested key. */

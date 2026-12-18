@@ -36,6 +36,7 @@ public class TopBotsController : ControllerBase
         ("drawdownBalance", "drawdownBalance"),
         ("drawdownPercent", "drawdownPercent"),
         ("drawdownTarget", "drawdownTarget"),
+        ("drawdownMaxSteps", "drawdownMaxSteps"),
         ("gridLotSize", "gridLotSize"),
     };
 

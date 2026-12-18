@@ -27,6 +27,8 @@ public class EmaBounceConfig
     public decimal DrawdownBalance { get; set; }
     public decimal DrawdownPercent { get; set; } = 10;
     public decimal DrawdownTarget { get; set; } = 5;
+    // Max stake increases in a drawdown series: 3 → base, ×c, ×c², ×c³ and no further. 0 = no cap.
+    public int DrawdownMaxSteps { get; set; } = 3;
 
     // Grid (MaratGGrid only; ignored by plain MaratG).
     // GridLotSize comes from the workspace (gridLotSize) and is scaled by the martingale multiplier

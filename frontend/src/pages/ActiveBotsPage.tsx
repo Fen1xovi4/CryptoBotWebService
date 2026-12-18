@@ -63,6 +63,7 @@ interface WorkspaceConfig {
   drawdownBalance: number;
   drawdownPercent: number;
   drawdownTarget: number;
+  drawdownMaxSteps: number;
   // HuntingFunding workspace settings
   fundingRateMin: number;
   fundingRateMax: number;
@@ -96,6 +97,7 @@ const defaultConfig: WorkspaceConfig = {
   drawdownBalance: 0,
   drawdownPercent: 10,
   drawdownTarget: 5,
+  drawdownMaxSteps: 3,
   fundingRateMin: 1.0,
   fundingRateMax: 2.0,
   gridLotSize: 0,
@@ -842,9 +844,21 @@ export default function ActiveBotsPage() {
                   <span className="text-xs text-text-secondary">%</span>
                 </div>
 
+                <div className="flex items-center gap-2" title="Сколько раз ставка может увеличиться в одной просадке. 3 = база, ×коэф, ×коэф², ×коэф³ и не выше. 0 = без ограничения">
+                  <span className="text-xs text-text-secondary">Макс. увеличений:</span>
+                  <input
+                    type="number"
+                    value={localConfig.drawdownMaxSteps ?? 3}
+                    onChange={(e) => updateConfig({ drawdownMaxSteps: Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
+                    min="0"
+                    step="1"
+                    className="w-16 bg-bg-tertiary border border-border rounded-lg px-3 py-1.5 text-sm text-text-primary focus:outline-none focus:border-accent-blue transition-colors"
+                  />
+                </div>
+
                 {localConfig.drawdownBalance > 0 && (
                   <span className="text-xs text-text-secondary/70">
-                    Увеличение при −${(localConfig.drawdownBalance * localConfig.drawdownPercent / 100).toFixed(0)} · Сброс при +${(localConfig.drawdownBalance * localConfig.drawdownTarget / 100).toFixed(0)}
+                    Увеличение при −${(localConfig.drawdownBalance * localConfig.drawdownPercent / 100).toFixed(0)} · Сброс при +${(localConfig.drawdownBalance * localConfig.drawdownTarget / 100).toFixed(0)} · Стоп бота при −${localConfig.drawdownBalance.toFixed(0)}
                   </span>
                 )}
               </>

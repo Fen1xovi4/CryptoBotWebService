@@ -2,6 +2,7 @@ using System.Text.Json;
 using CryptoBotWeb.Core.Constants;
 using CryptoBotWeb.Core.DTOs;
 using CryptoBotWeb.Core.Entities;
+using CryptoBotWeb.Core.Enums;
 using CryptoBotWeb.Core.Helpers;
 using CryptoBotWeb.Core.Interfaces;
 using CryptoBotWeb.Infrastructure.Data;
@@ -30,16 +31,18 @@ public partial class EmaBounceHandler : IStrategyHandler
     private readonly ITelegramSignalService _telegramSignalService;
     private readonly IQuoteStreamService _quotes;
     private readonly IOrderStreamService _orderStream;
+    private readonly ICandleStreamService _candles;
 
     public EmaBounceHandler(AppDbContext db, ILogger<EmaBounceHandler> logger,
         ITelegramSignalService telegramSignalService, IQuoteStreamService quotes,
-        IOrderStreamService orderStream)
+        IOrderStreamService orderStream, ICandleStreamService candles)
     {
         _db = db;
         _logger = logger;
         _telegramSignalService = telegramSignalService;
         _quotes = quotes;
         _orderStream = orderStream;
+        _candles = candles;
     }
 
     public async Task ProcessAsync(Strategy strategy, IFuturesExchangeService exchange, CancellationToken ct)
@@ -83,6 +86,23 @@ public partial class EmaBounceHandler : IStrategyHandler
             await _db.SaveChangesAsync(ct);
         }
 
+        // 1c. Drawdown-scale ruin: the series lost the whole configured balance — stop, never open again.
+        //     Checked flat only (also catches a manual close done through the API).
+        if (state.OpenLong == null && state.OpenShort == null
+            && MartingaleDrawdownScale.IsBlown(config, state.RunningPnlDollar))
+        {
+            const string title = "MaratG: счёт серии обнулён";
+            var details = $"Убыток серии ${Math.Round(-state.RunningPnlDollar, 2)} ≥ баланса ${config.DrawdownBalance} " +
+                          "(масштабирование по просадке). Бот остановлен, новых входов не будет.";
+            strategy.Status = StrategyStatus.Stopped;
+            Log(strategy, "Error", $"🛑 {title}. {details}");
+            SaveState(strategy, config, state);
+            await _db.SaveChangesAsync(ct);
+            try { await _telegramSignalService.SendStrategyAlertAsync(strategy, title, details, ct); }
+            catch (Exception ex) { _logger.LogWarning(ex, "MaratG: Telegram alert failed for strategy {Id}", strategy.Id); }
+            return;
+        }
+
         // 2. Check for new closed candle
         var isFirstRun = !state.LastProcessedCandleTime.HasValue;
         // Request 600 candles minimum so EMA has enough warm-up beyond the SMA seed
@@ -91,7 +111,7 @@ public partial class EmaBounceHandler : IStrategyHandler
         var needsCandles = isFirstRun
             ? Math.Max(config.IndicatorLength + config.CandleCount + 10, minCandles)
             : Math.Max(config.IndicatorLength + 10, minCandles);
-        var candles = await exchange.GetKlinesAsync(config.Symbol, config.Timeframe, needsCandles);
+        var candles = await _candles.GetKlinesAsync(strategy.Account, exchange, config.Symbol, config.Timeframe, needsCandles, ct);
         if (candles.Count < config.IndicatorLength)
         {
             _logger.LogWarning("Not enough candles ({Count}/{Need}) for strategy {Id}",

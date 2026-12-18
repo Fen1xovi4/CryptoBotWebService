@@ -278,6 +278,7 @@ export function buildSimConfig(strategyType: StrategyType, symbol: string, forms
         drawdownBalance: Number(forms.mg.drawdownBalance),
         drawdownPercent: Number(forms.mg.drawdownPercent),
         drawdownTarget: Number(forms.mg.drawdownTarget),
+        drawdownMaxSteps: Number(forms.mg.drawdownMaxSteps),
         ...(isGrid
           ? {
               gridLotSize: Number(forms.mg.gridLotSize),

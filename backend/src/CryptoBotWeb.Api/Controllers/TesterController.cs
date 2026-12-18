@@ -137,10 +137,47 @@ public class TesterController : ControllerBase
     [HttpGet("optimize/{jobId:guid}")]
     public IActionResult GetOptimization(
         Guid jobId, [FromQuery] string? sortBy, [FromQuery] bool desc = true,
-        [FromQuery] int limit = OptimizationJobService.DefaultPageSize, [FromQuery] int minTrades = 0)
+        [FromQuery] int limit = OptimizationJobService.DefaultPageSize, [FromQuery] int minTrades = 0,
+        [FromQuery] string? filters = null)
     {
-        var status = _optimizer.GetStatus(jobId, sortBy, desc, limit, Math.Max(0, minTrades));
-        return status == null ? NotFound() : Ok(status);
+        try
+        {
+            var status = _optimizer.GetStatus(jobId, sortBy, desc, limit, Math.Max(0, minTrades), filters);
+            return status == null ? NotFound() : Ok(status);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// Replays the combinations of a finished job that pass the given filters on another window
+    /// (e.g. fitted on 1 year → checked on 3). Starts a new job; poll it like any optimization.
+    /// </summary>
+    [HttpPost("optimize/{jobId:guid}/recheck")]
+    public async Task<IActionResult> RecheckOptimization(Guid jobId, [FromBody] OptimizationRecheckRequest request)
+    {
+        try
+        {
+            var plan = _optimizer.PrepareRecheck(jobId, request);
+            if (plan == null)
+                return NotFound(new { message = "Исходная оптимизация не найдена (API перезапускался?) — запустите её заново." });
+
+            var account = await LoadOwnedAccountAsync(plan.Request.AccountId);
+            if (account == null)
+                return NotFound();
+
+            return Ok(_optimizer.StartRecheck(plan, account));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
     }
 
     [HttpPost("optimize/{jobId:guid}/cancel")]

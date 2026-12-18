@@ -23,6 +23,10 @@ builder.Services.AddSingleton<IQuoteStreamService, QuoteStreamService>();
 // fills without polling every resting order over REST each tick.
 builder.Services.AddSingleton<IOrderStreamService, OrderStreamService>();
 
+// Candle history per (exchange, symbol, timeframe), REST-seeded once and kept current by the
+// kline websocket: replaces every bot pulling 600 candles over REST each tick (Bybit rate limit).
+builder.Services.AddSingleton<ICandleStreamService, CandleStreamService>();
+
 builder.Services.AddScoped<IStrategyHandler, EmaBounceHandler>();
 builder.Services.AddScoped<IStrategyHandler, MaratGGridHandler>();
 builder.Services.AddScoped<IStrategyHandler, HuntingFundingHandler>();
