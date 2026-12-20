@@ -35,6 +35,7 @@ export function buildSimConfig(strategyType: StrategyType, symbol: string, forms
         minFundingLong: Number(forms.hf.minFundingLong),
         enableShort: forms.hf.enableShort,
         minFundingShort: Number(forms.hf.minFundingShort),
+        pumpFilterPercent: Math.max(0, Number(forms.hf.pumpFilterPercent) || 0),
         // autoRotateTicker is meaningless in a fixed-window simulation — always off.
         autoRotateTicker: false,
         // Workspace-level fields, flattened for the simulator.

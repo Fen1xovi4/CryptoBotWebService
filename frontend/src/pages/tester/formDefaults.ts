@@ -43,6 +43,7 @@ export interface HfForm {
   minFundingLong: string;
   enableShort: boolean;
   minFundingShort: string;
+  pumpFilterPercent: string;
   // Workspace-level fields, flattened into configJson for simulation only.
   fundingRateMin: string;
   fundingRateMax: string;
@@ -155,6 +156,7 @@ export const defaultHfForm: HfForm = {
   minFundingLong: '1.0',
   enableShort: true,
   minFundingShort: '1.0',
+  pumpFilterPercent: '0',
   fundingRateMin: '1.0',
   fundingRateMax: '2.0',
 };

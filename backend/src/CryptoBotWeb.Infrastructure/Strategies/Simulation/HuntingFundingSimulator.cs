@@ -100,6 +100,21 @@ public class HuntingFundingSimulator : IStrategySimulator
         decimal curPrice = 0m;
         decimal lastUnreal = 0m, lastRealizedNet = 0m, lastEquity = 0m;
 
+        // Pump filter (see HuntingFundingPumpFilter): price 24h before the placement tick, from the
+        // 1m path inside the window, the 1h look-back bars before it, or — with neither — the first
+        // price of the window (a symbol listed inside the window: move since listing).
+        int pumpSkipped = 0;
+        if (config.PumpFilterPercent > 0 && context.LookbackCandles.Count == 0)
+            result.Warnings.Add("фильтр пампа: нет свечей до начала окна — в первые сутки движение за 24ч " +
+                                "считается от начала окна");
+
+        decimal PriceAgo(DateTime t)
+        {
+            if (t >= candles[0].OpenTime || context.LookbackCandles.Count == 0)
+                return HuntingFundingPumpFilter.PriceAt(candles, t) ?? candles[0].Open;
+            return HuntingFundingPumpFilter.PriceAt(context.LookbackCandles, t) ?? candles[0].Open;
+        }
+
         string? Eligible(decimal rate)
         {
             var ratePct = Math.Abs(rate * 100m);
@@ -229,7 +244,20 @@ public class HuntingFundingSimulator : IStrategySimulator
                             // entirely between ticks, so the event would be dropped at the
                             // settlement tick without ever arming. Clamp the lead to one tick.
                             var leadSeconds = Math.Max(config.SecondsBeforeFunding, 15);
-                            if (dir != null && curTime >= e.Timestamp.AddSeconds(-leadSeconds))
+                            bool placementDue = dir != null && curTime >= e.Timestamp.AddSeconds(-leadSeconds);
+                            if (placementDue && config.PumpFilterPercent > 0)
+                            {
+                                var past = PriceAgo(curTime - HuntingFundingPumpFilter.Lookback);
+                                var change = HuntingFundingPumpFilter.ChangePercent(curPrice, past);
+                                if (past <= 0m || HuntingFundingPumpFilter.Blocks(config.PumpFilterPercent, dir!, change))
+                                {
+                                    // Skip this settlement, like the live handler.
+                                    pumpSkipped++;
+                                    evtIdx++;
+                                    placementDue = false;
+                                }
+                            }
+                            if (placementDue)
                             {
                                 // Place the ladder of limit orders at the reference (current) price.
                                 posSide = dir;
@@ -356,6 +384,9 @@ public class HuntingFundingSimulator : IStrategySimulator
             UnrealizedPnlUsd = Math.Round(lastUnreal, 8),
             EquityUsd = Math.Round(lastEquity, 8)
         });
+
+        if (pumpSkipped > 0)
+            result.Warnings.Add($"фильтр пампа ({config.PumpFilterPercent}% за 24ч) пропустил выплат: {pumpSkipped}");
 
         // ── Summary ──
         var s = result.Summary;

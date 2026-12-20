@@ -5,6 +5,7 @@ using CryptoBotWeb.Core.Entities;
 using CryptoBotWeb.Core.Enums;
 using CryptoBotWeb.Core.Interfaces;
 using CryptoBotWeb.Infrastructure.Data;
+using CryptoBotWeb.Infrastructure.Strategies;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -145,6 +146,10 @@ public class FundingTickerRotationService : IFundingTickerRotationService
         // 5. For each account group, assign tickers
         var updatedCount = 0;
 
+        // Pump filter: signed 24h change per (exchange, symbol), measured lazily and only for
+        // candidates that already passed the range/occupancy checks — usually a handful per run.
+        var change24hCache = new Dictionary<(ExchangeType, string), decimal?>();
+
         foreach (var group in accountGroups)
         {
             var account = group.First().Account;
@@ -190,57 +195,112 @@ public class FundingTickerRotationService : IFundingTickerRotationService
                     occupiedTickers.Add(symbol);
             }
 
-            // Assign per-bot: each eligible bot picks the best ticker that is
-            // (a) not locked in this account group, (b) not held by any other bot
-            // in the same workspace, and (c) inside the bot's funding range.
-            foreach (var strategy in eligible)
+            IFuturesExchangeService? klineExchange = null;
+            async Task<decimal?> GetChange24hAsync(string symbol)
             {
-                var (minPct, maxPct) = GetFundingRange(strategy);
+                var key = (account.ExchangeType, symbol.ToUpperInvariant());
+                if (change24hCache.TryGetValue(key, out var cached))
+                    return cached;
+                klineExchange ??= _factory.CreateFutures(account);
+                var (change, error) = await HuntingFundingPumpFilter.GetChange24hAsync(klineExchange, symbol);
+                if (change == null)
+                    _logger.LogWarning("Pump filter: no 24h change for {Symbol} on {Exchange}: {Error}",
+                        symbol, account.ExchangeType, error);
+                change24hCache[key] = change;
+                return change;
+            }
 
-                FundingRateDto? picked = null;
-                foreach (var rate in rates)
+            try
+            {
+                // Assign per-bot: each eligible bot picks the best ticker that is
+                // (a) not locked in this account group, (b) not held by any other bot
+                // in the same workspace, and (c) inside the bot's funding range.
+                foreach (var strategy in eligible)
                 {
-                    if (occupiedTickers.Contains(rate.Symbol))
-                        continue;
+                    var (minPct, maxPct) = GetFundingRange(strategy);
+                    var pumpFilterPct = GetPumpFilterPercent(strategy);
+                    var pumpSkipped = new List<string>();
 
-                    if (IsTakenByOtherInWorkspace(strategy.WorkspaceId, rate.Symbol, strategy.Id))
-                        continue;
-
-                    var absPct = Math.Abs(rate.Rate * 100m);
-                    if (absPct < minPct || absPct > maxPct)
-                        continue;
-
-                    picked = rate;
-                    break;
-                }
-
-                if (picked == null)
-                    continue;
-
-                var oldSymbol = GetSymbol(strategy);
-                if (!string.Equals(oldSymbol, picked.Symbol, StringComparison.OrdinalIgnoreCase))
-                {
-                    SetSymbol(strategy, picked.Symbol);
-                    _db.StrategyLogs.Add(new StrategyLog
+                    FundingRateDto? picked = null;
+                    foreach (var rate in rates)
                     {
-                        Id = Guid.NewGuid(),
-                        StrategyId = strategy.Id,
-                        Level = "Info",
-                        Message = $"Ticker rotated: {oldSymbol} â†’ {picked.Symbol} (funding {picked.Rate:P4}, range {minPct}â€“{maxPct}%)",
-                        CreatedAt = DateTime.UtcNow
-                    });
-                    updatedCount++;
-                    TransferOwnership(strategy.WorkspaceId, oldSymbol, picked.Symbol, strategy.Id);
+                        if (occupiedTickers.Contains(rate.Symbol))
+                            continue;
+
+                        if (IsTakenByOtherInWorkspace(strategy.WorkspaceId, rate.Symbol, strategy.Id))
+                            continue;
+
+                        var absPct = Math.Abs(rate.Rate * 100m);
+                        if (absPct < minPct || absPct > maxPct)
+                            continue;
+
+                        // Pump filter: price already ran ≥ X% in the trade's direction over 24h — the
+                        // settlement is more likely to unwind than bounce. Unknown change → skip too.
+                        if (pumpFilterPct > 0)
+                        {
+                            var change = await GetChange24hAsync(rate.Symbol);
+                            var direction = rate.Rate < 0 ? "Long" : "Short";
+                            if (change == null)
+                            {
+                                pumpSkipped.Add($"{rate.Symbol} (24h change unknown)");
+                                continue;
+                            }
+                            if (HuntingFundingPumpFilter.Blocks(pumpFilterPct, direction, change.Value))
+                            {
+                                pumpSkipped.Add($"{rate.Symbol} {(change.Value >= 0 ? "+" : "")}{Math.Round(change.Value, 1)}%");
+                                continue;
+                            }
+                        }
+
+                        picked = rate;
+                        break;
+                    }
+
+                    if (pumpSkipped.Count > 0)
+                    {
+                        _db.StrategyLogs.Add(new StrategyLog
+                        {
+                            Id = Guid.NewGuid(),
+                            StrategyId = strategy.Id,
+                            Level = "Info",
+                            Message = $"Rotation pump filter ({pumpFilterPct}% over 24h) skipped: {string.Join(", ", pumpSkipped)}" +
+                                      (picked != null ? $"; picked {picked.Symbol}" : "; no other ticker in range"),
+                            CreatedAt = DateTime.UtcNow
+                        });
+                    }
+
+                    if (picked == null)
+                        continue;
+
+                    var oldSymbol = GetSymbol(strategy);
+                    if (!string.Equals(oldSymbol, picked.Symbol, StringComparison.OrdinalIgnoreCase))
+                    {
+                        SetSymbol(strategy, picked.Symbol);
+                        _db.StrategyLogs.Add(new StrategyLog
+                        {
+                            Id = Guid.NewGuid(),
+                            StrategyId = strategy.Id,
+                            Level = "Info",
+                            Message = $"Ticker rotated: {oldSymbol} â†’ {picked.Symbol} (funding {picked.Rate:P4}, range {minPct}â€“{maxPct}%)",
+                            CreatedAt = DateTime.UtcNow
+                        });
+                        updatedCount++;
+                        TransferOwnership(strategy.WorkspaceId, oldSymbol, picked.Symbol, strategy.Id);
+                    }
+
+                    // Pre-arm HuntingFunding: commit the rotation decision into state so the
+                    // handler won't re-evaluate per-bot thresholds at funding time. The handler's
+                    // `armedAndActive` guard then preserves Direction through rate decay until
+                    // funding+60s. Runs every rotation tick (even when symbol didn't change) so
+                    // bots stay armed across hourly cycles.
+                    await PreArmHuntingFundingAsync(strategy, picked, ct);
+
+                    occupiedTickers.Add(picked.Symbol);
                 }
-
-                // Pre-arm HuntingFunding: commit the rotation decision into state so the
-                // handler won't re-evaluate per-bot thresholds at funding time. The handler's
-                // `armedAndActive` guard then preserves Direction through rate decay until
-                // funding+60s. Runs every rotation tick (even when symbol didn't change) so
-                // bots stay armed across hourly cycles.
-                await PreArmHuntingFundingAsync(strategy, picked, ct);
-
-                occupiedTickers.Add(picked.Symbol);
+            }
+            finally
+            {
+                klineExchange?.Dispose();
             }
         }
 
@@ -338,6 +398,22 @@ public class FundingTickerRotationService : IFundingTickerRotationService
         catch
         {
             return true;
+        }
+    }
+
+    private static decimal GetPumpFilterPercent(Strategy strategy)
+    {
+        if (string.IsNullOrEmpty(strategy.ConfigJson))
+            return 0m;
+
+        try
+        {
+            var cfg = JsonSerializer.Deserialize<HuntingFundingConfig>(strategy.ConfigJson, JsonOptions);
+            return cfg?.PumpFilterPercent ?? 0m;
+        }
+        catch
+        {
+            return 0m;
         }
     }
 

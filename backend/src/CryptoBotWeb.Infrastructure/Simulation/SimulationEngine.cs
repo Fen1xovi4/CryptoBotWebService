@@ -162,6 +162,21 @@ public class SimulationEngine
                 throw new InvalidOperationException(
                     "Эта биржа не поддерживает загрузку истории funding — симуляция funding-стратегий недоступна на выбранном аккаунте.");
             }
+
+            // Pump filter looks 24h back from each settlement — give it the day before the window.
+            // Loaded regardless of the base config so an optimizer sweep over pumpFilterPercent
+            // (context built once) still has it. Best effort: a symbol listed inside the window
+            // simply has no earlier bars and the filter measures the move since listing.
+            try
+            {
+                ctx.LookbackCandles = await LoadKlinesAsync(
+                    exchange, exchangeType, request.Symbol, "1h", from.AddHours(-26), from, request.BypassCache, stats, ct);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception)
+            {
+                ctx.LookbackCandles = new List<CandleDto>();
+            }
         }
 
         return (ctx, stats, simulator);

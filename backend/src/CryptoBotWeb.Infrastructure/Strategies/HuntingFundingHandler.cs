@@ -153,6 +153,17 @@ public class HuntingFundingHandler : IStrategyHandler
         }
 
         var threshold = state.NextFundingTime.Value.AddSeconds(-config.SecondsBeforeFunding);
+
+        // Pump filter: measure the 24h move once per settlement, shortly before placement, so the
+        // placement tick itself doesn't pay for an extra REST round trip. Retried every tick while
+        // it fails; the decision is taken at placement below.
+        if (config.PumpFilterPercent > 0
+            && (threshold - DateTime.UtcNow).TotalSeconds <= PumpCheckLeadSeconds
+            && state.PumpCheckFundingTime != state.NextFundingTime)
+        {
+            await MeasurePumpAsync(strategy, config, state, exchange);
+        }
+
         if (DateTime.UtcNow < threshold)
         {
             _logger.LogDebug("Strategy {Id}: Waiting for funding. Rate={Rate}, Next={Next}, Direction={Dir}",
@@ -167,6 +178,27 @@ public class HuntingFundingHandler : IStrategyHandler
             return;
         }
 
+        // Pump filter decision. Unknown move (klines unavailable the whole lead window) → skip this
+        // settlement: missing one cycle is cheap, a full ladder into an unwinding pump is not.
+        if (config.PumpFilterPercent > 0)
+        {
+            if (state.PumpCheckFundingTime != state.NextFundingTime || state.PumpChange24hPercent == null)
+            {
+                MaybeLogPreFundingSkip(strategy, state,
+                    $"pump filter on ({config.PumpFilterPercent}%), but the 24h price change of {config.Symbol} " +
+                    "could not be measured — skipping this settlement");
+                return;
+            }
+
+            if (HuntingFundingPumpFilter.Blocks(config.PumpFilterPercent, state.Direction, state.PumpChange24hPercent.Value))
+            {
+                MaybeLogPreFundingSkip(strategy, state,
+                    $"pump filter: {config.Symbol} {FormatChange(state.PumpChange24hPercent.Value)} over 24h, " +
+                    $"{state.Direction} move ≥ {config.PumpFilterPercent}% — skipping this settlement");
+                return;
+            }
+        }
+
         // Time to place orders
         var price = currentPrice ?? state.LastPrice;
         if (price == null || price == 0)
@@ -175,8 +207,11 @@ public class HuntingFundingHandler : IStrategyHandler
             return;
         }
 
+        var change24hNote = config.PumpFilterPercent > 0 && state.PumpChange24hPercent.HasValue
+            ? $" (24h change {FormatChange(state.PumpChange24hPercent.Value)}, pump filter {config.PumpFilterPercent}%)"
+            : "";
         Log(strategy, "Info",
-            $"Funding rate={funding.Rate}, direction={state.Direction}, placing {config.Levels.Count} limit orders at price={price}");
+            $"Funding rate={funding.Rate}, direction={state.Direction}, placing {config.Levels.Count} limit orders at price={price}{change24hNote}");
 
         // Pin leverage to the symbol's max before placing. We never set leverage elsewhere in
         // this strategy, so the account carries whatever was last set — often a high value (e.g.
@@ -687,6 +722,35 @@ public class HuntingFundingHandler : IStrategyHandler
     }
 
     // ───────────────────── Helpers ─────────────────────
+
+    // How long before the placement threshold the pump filter measures the 24h move.
+    private const int PumpCheckLeadSeconds = 120;
+
+    private async Task MeasurePumpAsync(Strategy strategy, HuntingFundingConfig config,
+        HuntingFundingState state, IFuturesExchangeService exchange)
+    {
+        var (change, error) = await HuntingFundingPumpFilter.GetChange24hAsync(exchange, config.Symbol);
+        if (change == null)
+        {
+            _logger.LogWarning("Strategy {Id}: pump filter could not measure 24h change for {Symbol}: {Error}",
+                strategy.Id, config.Symbol, error);
+            return; // retried next tick
+        }
+
+        state.PumpCheckFundingTime = state.NextFundingTime;
+        state.PumpChange24hPercent = change;
+
+        if (state.Direction != null
+            && HuntingFundingPumpFilter.Blocks(config.PumpFilterPercent, state.Direction, change.Value))
+        {
+            Log(strategy, "Warning",
+                $"Pump filter: {config.Symbol} {FormatChange(change.Value)} over 24h — {state.Direction} " +
+                $"settlement at {state.NextFundingTime:u} will be skipped (threshold {config.PumpFilterPercent}%)");
+        }
+    }
+
+    private static string FormatChange(decimal changePercent) =>
+        (changePercent >= 0 ? "+" : "") + Math.Round(changePercent, 1) + "%";
 
     // Logs one diagnostic line to strategy_logs when the handler silently skips order
     // placement in the pre-funding window. Gated to the last 5 min before funding
