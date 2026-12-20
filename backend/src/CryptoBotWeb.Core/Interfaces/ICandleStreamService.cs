@@ -14,8 +14,9 @@ namespace CryptoBotWeb.Core.Interfaces;
 ///
 /// Drop-in for <see cref="IFuturesExchangeService.GetKlinesAsync"/>: same shape (ascending,
 /// last element may be the forming candle), and whenever the stream can't vouch for its data
-/// (not connected, silent, reconnected, gap, unsupported exchange/timeframe) the call simply
-/// goes to <paramref name="exchange"/>'s REST GetKlinesAsync like before.
+/// (not connected, silent, reconnected, gap, unsupported exchange/timeframe) the call goes to
+/// <paramref name="exchange"/>'s REST GetKlinesAsync like before — for a streamed key, one call
+/// shared by the bots asking in the same few seconds.
 /// </summary>
 public interface ICandleStreamService
 {
