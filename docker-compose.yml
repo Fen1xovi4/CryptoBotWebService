@@ -60,6 +60,12 @@ services:
       TronGrid__ApiKey: ${TRONGRID_API_KEY:-}
       BscScan__ApiKey: ${BSCSCAN_API_KEY:-}
       Bybit__BrokerId: ${BYBIT_BROKER_ID:-Ty001081}
+    # The prod VPS is shared with other projects and its CPU runs saturated (load ~12 on 6 cores):
+    # the worker's ticks and its startup burst waited for CPU (EF saw 0.4–1.4 s for 2–15 ms queries,
+    # ~10–15 s stall after a restart). Only matters under contention. On cgroup v2 (prod) 4096 maps
+    # to cpu.weight 303 vs 100 for a container without the setting, i.e. ~3x priority. Don't go
+    # below 1024 — that would put the worker behind everything else.
+    cpu_shares: 4096
     logging: *default-logging
 
   frontend:
