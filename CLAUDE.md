@@ -156,6 +156,10 @@ Similarly for frontend:
 - `frontend/Dockerfile.prod` — multi-stage build with `npm ci && npm run build`. Used by docker-compose.
 - `frontend/Dockerfile` — runtime-only, expects pre-built `dist/`.
 
+### Worker CPU priority and log levels
+
+The prod VPS is shared with other projects and its CPU runs saturated, so the `worker` service has `cpu_shares: 4096` (cgroup v2 → `cpu.weight` 303 vs the default 100). Keep it; never set it below 1024, which would rank the worker behind every other container. Both `appsettings.json` files set `Microsoft.EntityFrameworkCore.Database.Command` and `System.Net.Http.HttpClient` to `Warning`: at Information, EF logged every SQL command (~90% of the worker's ~5000 lines/min), and the Telegram HttpClient wrote bot tokens into the logs with every request URL.
+
 ### PostgreSQL
 
 `PGDATA` is set to `/var/lib/postgresql/data/pgdata` (a subdirectory) to avoid `initdb` failures caused by filesystem artifacts like `lost+found` in the volume root.

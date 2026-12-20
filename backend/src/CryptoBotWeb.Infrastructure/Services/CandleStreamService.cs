@@ -49,8 +49,8 @@ public sealed class CandleStreamService : ICandleStreamService, IDisposable
     // reconnect), one REST answer per key serves every bot asking within this long, as long as no
     // bar has closed since — and it seeds the store, so the stream needs no full-depth seed of its
     // own when it comes up. After the 2026-12-20 restart every bot's first tick finished in the
-    // same second (the first exchange connections hung ~15 s) and the seeds landed on top of it:
-    // Bybit "Too many visits".
+    // same second (the whole worker crawled for ~15 s on the CPU-saturated VPS) and the seeds
+    // landed on top of it: Bybit "Too many visits".
     private static readonly TimeSpan SharedFallbackMaxAge = TimeSpan.FromSeconds(3);
     // BybitFuturesExchangeService caches GetKlinesAsync answers for up to 4 s, so a REST answer can
     // be that much older than the call: bars count as final only from that earlier moment.
