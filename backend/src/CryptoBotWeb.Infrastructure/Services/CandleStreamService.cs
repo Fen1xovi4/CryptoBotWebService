@@ -23,7 +23,8 @@ namespace CryptoBotWeb.Infrastructure.Services;
 /// before the confirm arrives, the store answers as if the bar had not closed yet (and without a
 /// forming bar), so a bot simply waits a tick instead of acting on a half-final candle. If the
 /// confirm hasn't come within <see cref="ConfirmGrace"/>, one short REST call patches it in.
-/// Anything the store can't vouch for falls back to the caller's REST GetKlinesAsync.
+/// Anything the store can't vouch for falls back to the caller's REST GetKlinesAsync — one call per
+/// key, shared by the bots asking in the same few seconds and kept as the store's seed.
 ///
 /// Bybit only for now; other exchanges (and 1w, whose bars don't align to the epoch) go to REST.
 /// </summary>
@@ -44,6 +45,20 @@ public sealed class CandleStreamService : ICandleStreamService, IDisposable
     private static readonly TimeSpan SubscribeBackoff = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan StatsInterval = TimeSpan.FromMinutes(10);
 
+    // While the stream can't vouch for a key (handshake still running after a restart, silence,
+    // reconnect), one REST answer per key serves every bot asking within this long, as long as no
+    // bar has closed since — and it seeds the store, so the stream needs no full-depth seed of its
+    // own when it comes up. After the 2026-12-20 restart every bot's first tick finished in the
+    // same second (the first exchange connections hung ~15 s) and the seeds landed on top of it:
+    // Bybit "Too many visits".
+    private static readonly TimeSpan SharedFallbackMaxAge = TimeSpan.FromSeconds(3);
+    // BybitFuturesExchangeService caches GetKlinesAsync answers for up to 4 s, so a REST answer can
+    // be that much older than the call: bars count as final only from that earlier moment.
+    private static readonly TimeSpan UpstreamCacheMaxAge = TimeSpan.FromSeconds(4);
+    // REST calls this service makes at once across all keys: a mass release is spread out instead
+    // of hitting the IP limit in one go. Never binds in steady state (a few calls per minute).
+    private const int MaxConcurrentRest = 4;
+
     private readonly IExchangeServiceFactory _factory;
     private readonly IEncryptionService _encryption;
     private readonly ILogger<CandleStreamService> _logger;
@@ -51,9 +66,10 @@ public sealed class CandleStreamService : ICandleStreamService, IDisposable
     // One socket client per egress proxy; subscriptions are multiplexed on its connections.
     private readonly ConcurrentDictionary<string, BybitSocketClient> _bybitClients = new();
     private readonly Timer _janitor;
+    private readonly SemaphoreSlim _restSlots = new(MaxConcurrentRest, MaxConcurrentRest);
     private volatile bool _disposed;
 
-    private long _servedFromStream, _servedPending, _restFallbacks, _restRefreshes;
+    private long _servedFromStream, _servedPending, _restFallbacks, _restRefreshes, _sharedFallbacks;
 
     public CandleStreamService(IExchangeServiceFactory factory, IEncryptionService encryption,
         ILogger<CandleStreamService> logger)
@@ -94,8 +110,7 @@ public sealed class CandleStreamService : ICandleStreamService, IDisposable
             }
         }
 
-        Interlocked.Increment(ref _restFallbacks);
-        return await exchange.GetKlinesAsync(symbol, timeframe, limit);
+        return await FallbackOverRestAsync(entry, exchange, limit, ct);
     }
 
     private List<CandleDto> Count(List<CandleDto> result, Need need)
@@ -221,10 +236,10 @@ public sealed class CandleStreamService : ICandleStreamService, IDisposable
             // Clear the reconnect flag BEFORE the call: updates arriving meanwhile are newer than
             // the REST snapshot and must win, which they do since they're applied after it.
             entry.NeedsResync = false;
-            var candles = await exchange.GetKlinesAsync(entry.Symbol, TimeframeOf(entry.Span), fetch);
+            var candles = await RestAsync(exchange, entry.Symbol, TimeframeOf(entry.Span), fetch, ct);
             Interlocked.Increment(ref _restRefreshes);
 
-            var finalBefore = DateTime.UtcNow - RestFinalAfter;
+            var finalBefore = now - UpstreamCacheMaxAge - RestFinalAfter;
             lock (entry.Lock)
             {
                 foreach (var c in candles)
@@ -249,6 +264,87 @@ public sealed class CandleStreamService : ICandleStreamService, IDisposable
         {
             entry.Gate.Release();
         }
+    }
+
+    /// <summary>
+    /// The stream can't vouch for the data, so the answer comes from REST — but one call per key,
+    /// deep enough for every bot on it, shared for <see cref="SharedFallbackMaxAge"/> and fed into
+    /// the store as its seed.
+    /// </summary>
+    private async Task<List<CandleDto>> FallbackOverRestAsync(Entry entry, IFuturesExchangeService exchange,
+        int limit, CancellationToken ct)
+    {
+        var timeframe = TimeframeOf(entry.Span);
+        if (TryShareSnapshot(entry, limit) is { } shared) return shared;
+
+        if (!await entry.Gate.WaitAsync(TimeSpan.FromSeconds(15), ct))
+        {
+            // The call for this key is stuck: don't queue behind it, ask on our own like before.
+            Interlocked.Increment(ref _restFallbacks);
+            return await RestAsync(exchange, entry.Symbol, timeframe, limit, ct);
+        }
+        try
+        {
+            if (TryShareSnapshot(entry, limit) is { } again) return again;
+
+            // The store's seed depth covers every bot on the key; past the REST cap only if this
+            // caller itself asked for more (the same request it made before).
+            var depth = Math.Max(limit, Math.Min(entry.SeedLimitTried, MaxRestLimit));
+            var started = DateTime.UtcNow;
+            List<CandleDto> candles;
+            try
+            {
+                Interlocked.Increment(ref _restFallbacks);
+                candles = await RestAsync(exchange, entry.Symbol, timeframe, depth, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The bots right behind would hit the same wall: they get this error, not a call each.
+                entry.Snapshot = new RestSnapshot(started, depth, null, ex.Message);
+                throw;
+            }
+
+            var finalBefore = started - UpstreamCacheMaxAge - RestFinalAfter;
+            lock (entry.Lock)
+            {
+                foreach (var c in candles)
+                    entry.Upsert(c.OpenTime, c.Open, c.High, c.Low, c.Close, c.Volume,
+                        confirmed: c.CloseTime <= finalBefore, fromRest: true);
+                entry.SeedLimitTried = Math.Max(entry.SeedLimitTried, depth);
+                entry.Trim(Math.Max(MinStoreCapacity, entry.SeedLimitTried) + 10);
+            }
+            entry.Snapshot = new RestSnapshot(started, depth, candles, null);
+            return Tail(candles, limit);
+        }
+        finally
+        {
+            entry.Gate.Release();
+        }
+    }
+
+    /// <summary>The key's last REST answer if it is recent, from the current bar period and deep
+    /// enough; rethrows its error the same way. Null → make a call.</summary>
+    private List<CandleDto>? TryShareSnapshot(Entry entry, int limit)
+    {
+        var s = entry.Snapshot;
+        var now = DateTime.UtcNow;
+        if (s == null || s.Depth < limit || now - s.StartedUtc > SharedFallbackMaxAge
+            || FloorToSpan(now, entry.Span) != FloorToSpan(s.StartedUtc, entry.Span))
+            return null;
+        if (s.Error != null) throw new Exception(s.Error);
+        Interlocked.Increment(ref _sharedFallbacks);
+        return Tail(s.Candles!, limit);
+    }
+
+    private static List<CandleDto> Tail(List<CandleDto> candles, int limit)
+        => candles.Count <= limit ? new List<CandleDto>(candles) : candles.GetRange(candles.Count - limit, limit);
+
+    private async Task<List<CandleDto>> RestAsync(IFuturesExchangeService exchange, string symbol,
+        string timeframe, int limit, CancellationToken ct)
+    {
+        await _restSlots.WaitAsync(ct);
+        try { return await exchange.GetKlinesAsync(symbol, timeframe, limit); }
+        finally { _restSlots.Release(); }
     }
 
     /// <summary>True if the newest <paramref name="limit"/> periods contain a missing/unconfirmed bar
@@ -371,10 +467,12 @@ public sealed class CandleStreamService : ICandleStreamService, IDisposable
             _lastStatsUtc = DateTime.UtcNow;
             _logger.LogInformation(
                 "Candle streams: {Active} active ({Healthy} healthy); since start served {Stream} from stream, " +
-                "{Pending} pending-confirm, {Refresh} REST refreshes, {Fallback} REST fallbacks",
+                "{Pending} pending-confirm, {Refresh} REST refreshes, {Fallback} REST fallbacks " +
+                "(+{Shared} answered from a shared fallback)",
                 _entries.Count, _entries.Values.Count(e => e.Subscribed && e.Connected),
                 Interlocked.Read(ref _servedFromStream), Interlocked.Read(ref _servedPending),
-                Interlocked.Read(ref _restRefreshes), Interlocked.Read(ref _restFallbacks));
+                Interlocked.Read(ref _restRefreshes), Interlocked.Read(ref _restFallbacks),
+                Interlocked.Read(ref _sharedFallbacks));
         }
     }
     private DateTime _lastStatsUtc = DateTime.UtcNow;
@@ -464,6 +562,8 @@ public sealed class CandleStreamService : ICandleStreamService, IDisposable
         };
     }
 
+    private sealed record RestSnapshot(DateTime StartedUtc, int Depth, List<CandleDto>? Candles, string? Error);
+
     private sealed class Entry
     {
         public readonly string Symbol;
@@ -473,6 +573,7 @@ public sealed class CandleStreamService : ICandleStreamService, IDisposable
         public readonly SortedList<DateTime, Bar> Bars = new();
 
         public UpdateSubscription? Subscription;
+        public volatile RestSnapshot? Snapshot; // last fallback answer, shared briefly
         public volatile bool Subscribed;
         public volatile bool Connected;
         public volatile bool NeedsResync;
