@@ -77,6 +77,12 @@ public class SimulationContext
     /// <summary>Historical funding settlements for Symbol, ascending. Empty when not needed/unavailable.</summary>
     public List<FundingEventDto> FundingEvents { get; set; } = new();
 
+    /// <summary>
+    /// 1h candles for the ~day BEFORE the window (ascending), so look-back rules (HuntingFunding pump
+    /// filter: price 24h ago) work from the first settlement of the window. Empty when not loaded.
+    /// </summary>
+    public List<CandleDto> LookbackCandles { get; set; } = new();
+
     /// <summary>Raw fee fractions (0.0002 = 0.02%). Applied by simulators on every simulated fill.</summary>
     public decimal MakerFeeRate { get; set; } = 0.0002m;
     public decimal TakerFeeRate { get; set; } = 0.0006m;

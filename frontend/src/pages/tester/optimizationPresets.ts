@@ -57,6 +57,7 @@ const PRESETS: Record<StrategyType, ParamDef[]> = {
     { key: 'closeAfterMinutes', label: 'Закрыть через, мин', ...pct(5, 60, 5) },
     { key: 'minFundingLong', label: 'Мин. фандинг для лонга, %', ...pct(0.5, 2, 0.25) },
     { key: 'minFundingShort', label: 'Мин. фандинг для шорта, %', ...pct(0.5, 2, 0.25) },
+    { key: 'pumpFilterPercent', label: 'Фильтр пампа: движение за 24ч, % (0 = выкл)', ...pct(20, 60, 5) },
     { key: 'fundingRateMin', label: 'Фандинг от, % (воркспейс)', ...pct(0.5, 2, 0.25) },
     { key: 'fundingRateMax', label: 'Фандинг до, % (воркспейс)', ...pct(1, 5, 0.5) },
     { key: 'maxCycles', label: 'Макс. циклов (0 = без лимита)' },

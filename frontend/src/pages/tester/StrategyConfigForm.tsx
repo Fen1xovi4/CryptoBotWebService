@@ -749,6 +749,15 @@ export default function StrategyConfigForm({ strategyType, symbol, accountId, fo
           </div>
         </div>
 
+        <div>
+          <label className={labelCls}>Фильтр пампа: движение за 24ч, % <span className="font-normal">(0 = выкл)</span></label>
+          <input type="number" step="5" min="0" value={hf.pumpFilterPercent}
+            onChange={(e) => patch('hf', { pumpFilterPercent: e.target.value })} className={inputCls} />
+          <p className="text-xs text-text-secondary mt-0.5">
+            Пропуск выплаты, если цена за 24ч уже прошла столько в сторону сделки (лонг: рост, шорт: падение).
+          </p>
+        </div>
+
         <div className="border-t border-border pt-3">
           <p className="text-xs font-semibold text-text-secondary uppercase tracking-widest mb-3">
             Workspace-окно фандинга

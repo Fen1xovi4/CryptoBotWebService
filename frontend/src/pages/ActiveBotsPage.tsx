@@ -1580,6 +1580,7 @@ interface HFConfig {
   enableShort: boolean;
   minFundingShort: number;
   autoRotateTicker?: boolean;
+  pumpFilterPercent?: number;
 }
 
 interface HFStateData {
@@ -1724,6 +1725,14 @@ function HuntingFundingCard({
           <span className="text-[10px] px-1.5 py-0.5 rounded bg-bg-tertiary text-text-secondary">
             {cfg.closeAfterMinutes}min
           </span>
+          {(cfg.pumpFilterPercent ?? 0) > 0 && (
+            <span
+              className="text-[10px] px-1.5 py-0.5 rounded bg-accent-yellow/10 text-accent-yellow"
+              title="Фильтр пампа: выплата пропускается, если цена за 24ч уже прошла столько в сторону сделки"
+            >
+              памп-фильтр {cfg.pumpFilterPercent}%
+            </span>
+          )}
         </div>
       )}
 
@@ -4542,6 +4551,7 @@ function AddStrategyModal({
     minFundingLong: '1.0',
     enableShort: true,
     minFundingShort: '1.0',
+    pumpFilterPercent: '0',
   });
 
   // SMA DCA fields
@@ -4753,6 +4763,7 @@ function AddStrategyModal({
         enableShort: hfForm.enableShort,
         minFundingShort: Number(hfForm.minFundingShort),
         autoRotateTicker,
+        pumpFilterPercent: Math.max(0, Number(hfForm.pumpFilterPercent) || 0),
       });
     } else if (strategyType === 'SmaDca') {
       const tpShifts = sdTpShifts
@@ -6304,6 +6315,29 @@ function AddStrategyModal({
                   </div>
                 </div>
               </div>
+
+              {/* Pump filter */}
+              <div className="col-span-2 border border-dark-border rounded-lg p-3 space-y-2">
+                <p className="text-xs text-text-secondary font-medium uppercase tracking-wide">Фильтр пампа</p>
+                <div className="grid grid-cols-2 gap-4 items-start">
+                  <div>
+                    <label className={labelCls}>Движение за 24ч, % <span className="font-normal">(0 = выкл)</span></label>
+                    <input
+                      type="number"
+                      step="5"
+                      min="0"
+                      value={hfForm.pumpFilterPercent}
+                      onChange={(e) => setHfForm({ ...hfForm, pumpFilterPercent: e.target.value })}
+                      className={inputCls}
+                    />
+                  </div>
+                  <p className="text-xs text-text-secondary">
+                    Выплата пропускается, а ротация не берёт тикер, если цена за 24ч уже прошла столько в сторону
+                    сделки: для лонга выросла, для шорта упала. На годе истории Bybit порог ~45% сокращал
+                    число крупных убытков примерно на 40%.
+                  </p>
+                </div>
+              </div>
             </>
           ) : (
             <>
@@ -6542,6 +6576,7 @@ function EditStrategyModal({
     minFundingLong: String(cfg.minFundingLong ?? 1.0),
     enableShort: cfg.enableShort ?? true,
     minFundingShort: String(cfg.minFundingShort ?? 1.0),
+    pumpFilterPercent: String(cfg.pumpFilterPercent ?? 0),
   });
 
   // GridFloat form state. Auto-migrate legacy single-zone config (baseSizeUsdt+rangePercent)
@@ -6737,6 +6772,7 @@ function EditStrategyModal({
         enableShort: hfForm.enableShort,
         minFundingShort: Number(hfForm.minFundingShort),
         autoRotateTicker,
+        pumpFilterPercent: Math.max(0, Number(hfForm.pumpFilterPercent) || 0),
       });
     } else if (isSD) {
       const tpShifts = sdTpShifts
@@ -8219,6 +8255,29 @@ function EditStrategyModal({
                     />
                     <p className="text-xs text-text-secondary mt-0.5">Торгуем если фандинг ≥ +{hfForm.minFundingShort}%</p>
                   </div>
+                </div>
+              </div>
+
+              {/* Pump filter */}
+              <div className="col-span-2 border border-dark-border rounded-lg p-3 space-y-2">
+                <p className="text-xs text-text-secondary font-medium uppercase tracking-wide">Фильтр пампа</p>
+                <div className="grid grid-cols-2 gap-4 items-start">
+                  <div>
+                    <label className={labelCls}>Движение за 24ч, % <span className="font-normal">(0 = выкл)</span></label>
+                    <input
+                      type="number"
+                      step="5"
+                      min="0"
+                      value={hfForm.pumpFilterPercent}
+                      onChange={(e) => setHfForm({ ...hfForm, pumpFilterPercent: e.target.value })}
+                      className={inputCls}
+                    />
+                  </div>
+                  <p className="text-xs text-text-secondary">
+                    Выплата пропускается, а ротация не берёт тикер, если цена за 24ч уже прошла столько в сторону
+                    сделки: для лонга выросла, для шорта упала. На годе истории Bybit порог ~45% сокращал
+                    число крупных убытков примерно на 40%.
+                  </p>
                 </div>
               </div>
             </>

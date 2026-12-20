@@ -28,6 +28,11 @@ public class HuntingFundingState
     public DateTime? CooldownUntil { get; set; }
     public bool RemainingOrdersCancelled { get; set; }
     public DateTime? LastSkipLogAt { get; set; } // throttle for pre-funding skip diagnostics
+
+    // Pump filter: signed 24h price change (%) measured shortly before the settlement it was
+    // measured for (PumpCheckFundingTime). Re-measured once per settlement.
+    public DateTime? PumpCheckFundingTime { get; set; }
+    public decimal? PumpChange24hPercent { get; set; }
 }
 
 public class PlacedOrderInfo

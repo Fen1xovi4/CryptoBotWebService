@@ -34,6 +34,8 @@ export function configToForms(strategyType: StrategyType, configJson: string, fo
         minFundingLong: str(c.minFundingLong, forms.hf.minFundingLong),
         enableShort: bool(c.enableShort, forms.hf.enableShort),
         minFundingShort: str(c.minFundingShort, forms.hf.minFundingShort),
+        // Absent in configs saved before the filter existed → off, not the current form value.
+        pumpFilterPercent: str(c.pumpFilterPercent, '0'),
         fundingRateMin: str(c.fundingRateMin, forms.hf.fundingRateMin),
         fundingRateMax: str(c.fundingRateMax, forms.hf.fundingRateMax),
       };
