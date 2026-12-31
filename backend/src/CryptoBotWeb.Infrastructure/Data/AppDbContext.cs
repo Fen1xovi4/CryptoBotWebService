@@ -106,7 +106,8 @@ public class AppDbContext : DbContext
             e.Property(x => x.Name).HasMaxLength(100);
             e.Property(x => x.Type).HasMaxLength(50);
             e.Property(x => x.ConfigJson).HasColumnType("jsonb");
-            e.Property(x => x.StateJson).HasColumnType("jsonb");
+            e.Property(x => x.StateJson).HasColumnType("jsonb")
+                .Metadata.SetValueComparer(new JsonValueComparer());
             e.Property(x => x.Status).HasConversion<short>();
             e.HasOne(x => x.Account)
                 .WithMany(a => a.Strategies)
